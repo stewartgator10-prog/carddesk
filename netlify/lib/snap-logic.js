@@ -31,6 +31,11 @@ export const GAME_LABELS = { pokemon: 'Pokémon', mtg: 'Magic', yugioh: 'Yu-Gi-O
 export const CATALOG_GAMES = ['pokemon', 'mtg', 'yugioh', 'lorcana', 'one_piece'];
 export const LISTABLE_GAMES = [...CATALOG_GAMES, 'other'];
 const isEnglish = (lang) => /^english$/i.test(lang || 'English');
+// Catalog prices are for English printings, plus Japanese Pokémon (TCGplayer has a Japanese table).
+export const catalogHasLanguage = (game, lang) => isEnglish(lang) || (game === 'pokemon' && /^japanese$/i.test(lang || ''));
+// A catalog match's price counts only when it is for the card's own language.
+export const catalogPriceFits = (read, catalog) => isEnglish(read?.language)
+  || (!!catalog?.language && catalog.language.toLowerCase() === String(read?.language || '').toLowerCase());
 
 // A listing's photos in eBay order: the main (identified) photo first, then the extras.
 // eBay's own limit. Listings brought in from eBay can already have this many.
@@ -93,7 +98,8 @@ export function applyIdentification({ read, catalog, settings = {}, duplicateIte
   const inCatalog = CATALOG_GAMES.includes(read.game);
   if (read.game === 'sports') reasons.push('sports_card');
   else if (!inCatalog) reasons.push('other_game');
-  if (!isEnglish(read.language)) reasons.push('non_english');
+  // A card in another language needs a look, unless the catalog matched it in that language exactly.
+  if (!isEnglish(read.language) && !(catalogPriceFits(read, catalog) && catalog?.matchLevel === 'exact')) reasons.push('non_english');
   if (!(read.confidence >= CONFIDENCE_OK)) reasons.push('low_confidence');
   if (inCatalog) {
     if (!catalog) reasons.push('not_in_catalog');
@@ -106,8 +112,8 @@ export function applyIdentification({ read, catalog, settings = {}, duplicateIte
   }
   if (read.possible_misprint) reasons.push('possible_misprint');
   if (duplicateItemId) reasons.push('already_listed');
-  // Catalog prices are for English printings, so another language is priced from eBay instead.
-  const catalogPrice = isEnglish(read.language) ? catalog?.marketPrice ?? null : null;
+  // Catalog prices are for one language: a card in another language is priced from eBay instead.
+  const catalogPrice = catalogPriceFits(read, catalog) ? catalog?.marketPrice ?? null : null;
   const fromEbay = catalogPrice == null && ebayMedian != null;
   if (fromEbay) reasons.push('ebay_median');
   const market = catalogPrice ?? ebayMedian ?? null;

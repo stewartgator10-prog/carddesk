@@ -88,7 +88,7 @@ const FEATURES = [
 const FAQ = [
   ['Do I need an eBay account?', 'Yes, a seller account. You connect it once and Tyche Cards lists for you using your own shipping and return policies.'],
   ['What counts as a card?', 'Each card the AI reads: a snap you list, or a card you scan into your collection. Editing, repricing and relisting don\'t count. Your count resets on the 1st of each month.'],
-  ['Which games does it support?', 'Pokémon (English and Japanese), Magic: The Gathering, Yu-Gi-Oh!, One Piece, Disney Lorcana and other card games priced from eBay sales. Sports cards are coming.'],
+  ['Which games does it support?', 'Pokémon (English and Japanese, both priced from TCGplayer), Magic: The Gathering, Yu-Gi-Oh!, One Piece, Disney Lorcana, and other card games priced from eBay sales. Sports cards are coming.'],
   ['Can I change plans or cancel?', 'Any time, from Plan & billing in the app. Upgrades start right away; cancelling keeps your plan until the end of the period you paid for.'],
   ['Is my data private?', 'Your cards, prices and sales are yours. We never sell your data, and your eBay connection only does what you ask it to.'],
   ['Are AI costs included?', 'Yes. Every plan includes the AI for its monthly card count. There\'s nothing extra to pay.'],

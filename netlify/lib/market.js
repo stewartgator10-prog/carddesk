@@ -1,11 +1,11 @@
 // netlify/lib/market.js
 // Automatic comps for the seller's active listings:
 //   1. read each title once with AI (cached; renamed listings are read again)
-//   2. TCGplayer market price from the catalog (English Pokémon / Magic)
+//   2. TCGplayer market price from the catalog (English cards of the catalog games, Japanese Pokémon)
 //   3. live eBay competition: cheapest comparable Buy It Now listings from other sellers
 // Refreshed nightly and on demand; each run stops at a time limit and the next run continues.
 import { lookupCard, splitNumber, normName } from './card-catalog.js';
-import { CATALOG_GAMES } from './snap-logic.js';
+import { CATALOG_GAMES, catalogHasLanguage, catalogPriceFits } from './snap-logic.js';
 import { browseSearch } from './ebay-browse.js';
 import { parseTitles, TITLE_MODEL, TITLES_PER_CALL } from './title-parse.js';
 import { usageRow, logUsage, checkBudget } from './ai-usage.js';
@@ -148,8 +148,9 @@ export async function refreshMarket({ db, userId, itemIds = null, force = false,
       Object.assign(row, { comp_at: new Date().toISOString(), comp_count: 0, comp_items: [], comp_low: null, comp_median: null, error: 'Not a single card' });
     } else {
       try {
-        if (CATALOG_GAMES.includes(parsed.game) && /^english$/i.test(parsed.language || 'English')) {
-          const cat = await (deps.lookupCard || lookupCard)(parsed);
+        if (CATALOG_GAMES.includes(parsed.game) && catalogHasLanguage(parsed.game, parsed.language)) {
+          const lookedUp = await (deps.lookupCard || lookupCard)(parsed);
+          const cat = lookedUp && catalogPriceFits(parsed, lookedUp) ? lookedUp : null;
           Object.assign(row, {
             catalog_source: cat?.source ?? null, catalog_id: cat?.id ?? null, catalog_name: cat?.name ?? null, catalog_set: cat?.setName ?? null,
             catalog_number: cat?.number ?? null, match_level: cat?.matchLevel ?? 'none',

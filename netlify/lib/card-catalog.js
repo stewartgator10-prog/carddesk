@@ -6,6 +6,9 @@
 //              with YGOPRODeck as the fallback when the set code can't be read
 //   Lorcana:   Lorcast (free, no key; TCGplayer prices, normal and foil)
 //   One Piece: OPTCG API (free, no key; TCGplayer market price per version of a card)
+//   Japanese Pokémon: TCGCSV's copy of TCGplayer's "Pokemon Japan" category, matched by the printed
+//              set code (SV2a, m1L...) and number. Other languages use the English catalog for the
+//              card's identity only; their price comes from eBay listings.
 // Every lookup returns null instead of throwing when the card isn't found, so a miss
 // sends the card to review rather than failing the whole snap.
 
@@ -57,6 +60,11 @@ export function pokemonPrice(card, finish) {
 }
 
 export async function lookupPokemon(read, fetchImpl = fetch) {
+  if (/^japanese$/i.test(read.language || '')) {
+    const jp = await lookupPokemonJapan(read, fetchImpl).catch((e) => { console.error('tcgcsv japan', e.message); return null; });
+    if (jp) return jp;
+    // Not found in the Japanese table: the English catalog still confirms the card (no price used).
+  }
   const name = read.card_name?.trim();
   if (!name) return null;
   const list = await getJson(`${TCGDEX}/cards?name=${encodeURIComponent(name)}`, fetchImpl) || [];
@@ -101,6 +109,68 @@ export async function lookupPokemon(read, fetchImpl = fetch) {
     marketPrice: price,
     priceKey: key,
     matchLevel: exact ? 'exact' : level,
+  };
+}
+
+// ---------- Japanese Pokémon (TCGCSV, TCGplayer's "Pokemon Japan") ----------
+const jpCode = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const productName = (p) => stripParens(String(p.name || '').split(' - ')[0]);
+const JP_FINISH = { reverse_holo: /reverse/i, holo: /^holofoil/i, foil: /^holofoil/i, normal: /^normal/i };
+
+// Finds the card in TCGplayer's Japanese Pokémon table by its printed set code (or set name) and number.
+// Returns null when the set or card can't be placed, so the caller can fall back.
+export async function lookupPokemonJapan(read, fetchImpl = fetch) {
+  const num = splitNumber(read.collector_number);
+  if (!num) return null;
+  const groups = await tcgcsv('groups', fetchImpl, POKEMON_JAPAN_CATEGORY);
+  const code = jpCode(read.set_code);
+  let sets = code ? groups.filter((g) => jpCode(g.abbreviation) === code) : [];
+  const viaCode = sets.length > 0;
+  if (!sets.length && read.set_name) {
+    const want = normName(read.set_name);
+    sets = groups.filter((g) => { const n = normName(String(g.name || '').replace(/^[^:]*:\s*/, '')); return want && (n === want || (want.length > 5 && n.includes(want))); });
+  }
+  sets = sets.slice(0, 3);
+  if (!sets.length) return null;
+  const want = normName(read.card_name);
+  let hits = [];
+  for (const g of sets) {
+    for (const p of await tcgcsv(`${g.groupId}/products`, fetchImpl, POKEMON_JAPAN_CATEGORY)) {
+      const n = splitNumber(ext(p, 'Number'));
+      if (n && n.local === num.local && (!num.total || !n.total || n.total === num.total)) hits.push({ g, p });
+    }
+  }
+  if (!hits.length) return null;
+  const named = hits.filter((h) => normName(productName(h.p)) === want);
+  const nameOk = named.length > 0;
+  if (nameOk) hits = named;
+  // The same number can be a special print (Poke Ball Pattern, Master Ball Pattern...): the read's
+  // variant picks it; without one, the standard print (no extra words in its name) is the card.
+  const variant = normName(read.variant);
+  const byVariant = variant ? hits.filter((h) => normName(h.p.name).includes(variant)) : [];
+  const standard = hits.filter((h) => !/\(/.test(h.p.name || ''));
+  const pool = byVariant.length ? byVariant : !variant && standard.length ? standard : hits;
+  const chosen = pool.length === 1 ? pool[0] : null;
+  const shown = chosen || pool[0];
+  let marketPrice = null, finish = null, finishes = 1;
+  if (chosen) {
+    const rows = (await tcgcsv(`${chosen.g.groupId}/prices`, fetchImpl, POKEMON_JAPAN_CATEGORY)).filter((r) => r.productId === chosen.p.productId);
+    finishes = rows.length || 1;
+    const wantFinish = JP_FINISH[read.finish];
+    const row = (wantFinish && rows.find((r) => wantFinish.test(r.subTypeName || ''))) || (rows.length === 1 ? rows[0] : null)
+      || rows.find((r) => price(r.marketPrice) != null) || null;
+    marketPrice = price(row?.marketPrice) ?? price(row?.midPrice);
+    finish = row?.subTypeName || null;
+  }
+  const exact = viaCode && nameOk && !!num.total && !!chosen;
+  return {
+    source: 'tcgcsv', language: 'Japanese', id: String(shown.p.productId), name: productName(shown.p),
+    setName: shown.g.name || null, number: ext(shown.p, 'Number'), rarity: chosen ? ext(chosen.p, 'Rarity') : null,
+    imageUrl: shown.p.imageUrl ? shown.p.imageUrl.replace('_200w', '_400w') : null, url: shown.p.url || null,
+    marketPrice, priceKey: chosen ? ['Japanese', finish].filter(Boolean).join(', ') : null,
+    matchLevel: exact ? 'exact' : 'number',
+    versions: chosen ? 1 : pool.length,
+    finishes,
   };
 }
 
@@ -158,7 +228,8 @@ export async function lookupMtg(read, fetchImpl = fetch) {
 
 // ---------- Yu-Gi-Oh! (TCGCSV, then YGOPRODeck) ----------
 const YGO = 'https://db.ygoprodeck.com/api/v7';
-const TCGCSV = 'https://tcgcsv.com/tcgplayer/2'; // 2 = Yu-Gi-Oh! on TCGplayer
+const TCGCSV = 'https://tcgcsv.com/tcgplayer';
+const YGO_CATEGORY = 2, POKEMON_JAPAN_CATEGORY = 85;   // TCGplayer category ids
 const HEADERS = { 'User-Agent': 'CardDesk/1.0', Accept: 'application/json' };
 const price = (v) => { const n = parseFloat(v); return Number.isFinite(n) && n > 0 ? n : null; };
 // "lob-en001" -> "LOB-EN001"; the loose form drops the region letters ("LOB-001") so an older
@@ -169,14 +240,15 @@ const ygoLoose = (s) => ygoCode(s).replace(/^([A-Z0-9]+)-[A-Z]*(\d+)$/, '$1-$2')
 // TCGCSV refreshes once a day, so set lists and price files are kept for six hours between calls
 // (a nightly market refresh would otherwise download the same set file for every listing in it).
 const tcgcsvCache = new Map();
-async function tcgcsv(path, fetchImpl) {
+async function tcgcsv(path, fetchImpl, category = YGO_CATEGORY) {
   const live = fetchImpl === fetch;
-  const hit = live && tcgcsvCache.get(path);
+  const key = `${category}/${path}`;
+  const hit = live && tcgcsvCache.get(key);
   if (hit && Date.now() - hit.at < 6 * 3600e3) return hit.rows;
-  const rows = (await getJson(`${TCGCSV}/${path}`, fetchImpl, HEADERS))?.results || [];
+  const rows = (await getJson(`${TCGCSV}/${key}`, fetchImpl, HEADERS))?.results || [];
   if (live && rows.length) {
-    if (tcgcsvCache.size >= 16) tcgcsvCache.delete(tcgcsvCache.keys().next().value);
-    tcgcsvCache.set(path, { at: Date.now(), rows });
+    if (tcgcsvCache.size >= 24) tcgcsvCache.delete(tcgcsvCache.keys().next().value);
+    tcgcsvCache.set(key, { at: Date.now(), rows });
   }
   return rows;
 }

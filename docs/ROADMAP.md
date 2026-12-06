@@ -8,6 +8,7 @@ Plan: the lowest plan that includes it on Tyche Cards.
 | Feature | Plan | Status | Notes |
 |---|---|---|---|
 | Snap to list: AI identifies, prices, titles, describes | Free | Live | Haiku first, Opus for hard cards |
+| Japanese Pokémon priced from TCGplayer's Japanese market (set code + number) | Free | Live | TCGCSV category 85; eBay listings when no match |
 | Photo cleanup: straighten and crop (corners kept); AI and by hand | Free | Live | |
 | Multiple photos per listing (up to 24) | Free | Live | |
 | Publish to eBay with the seller's own policies | Free | Live | |
