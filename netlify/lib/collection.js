@@ -9,23 +9,23 @@ import { browseSearch } from './ebay-browse.js';
 import { compQuery, filterCompetitors, summarizeComps } from './market.js';
 import { usageRow, logUsage, checkBudget } from './ai-usage.js';
 import { loadSnapSettings, BudgetError } from './snap-identify.js';
-import { applyIdentification, buildTitle, buildDescription, suggestPrice, CATALOG_GAMES, CONFIDENCE_OK } from './snap-logic.js';
+import { applyIdentification, buildTitle, buildDescription, suggestPrice, CATALOG_GAMES, CONFIDENCE_OK, catalogHasLanguage, catalogPriceFits } from './snap-logic.js';
 
 export const COLLECTION_DEFAULTS = { collectionAlertPct: 25 };
 const round2 = (n) => Math.round(n * 100) / 100;
 const today = () => new Date().toISOString().slice(0, 10);
 async function must(p) { const { data, error } = await p; if (error) throw new Error(error.message); return data; }
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
-const isEnglish = (lang) => /^english$/i.test(lang || 'English');
 
 // ---------- value ----------
-// Raw English cards of the catalog games: TCGplayer market (exact print only). Slabs: the middle
+// Raw English cards of the catalog games and raw Japanese Pokémon: TCGplayer market (exact print only). Slabs: the middle
 // price of eBay listings for the same grader and grade. Everything else: eBay listings for the raw card.
 export async function valueRead(read, { ownSeller = null, deps = {} } = {}) {
   const flags = [];
   let catalog = null, market = null, source = null, key = null;
-  if (read.is_trading_card && !read.graded && CATALOG_GAMES.includes(read.game) && isEnglish(read.language)) {
+  if (read.is_trading_card && !read.graded && CATALOG_GAMES.includes(read.game) && catalogHasLanguage(read.game, read.language)) {
     catalog = await (deps.lookupCard || lookupCard)(read).catch(() => null);
+    if (catalog && !catalogPriceFits(read, catalog)) catalog = null;   // another language's printing
     if (catalog?.versions > 1) flags.push('multiple_versions');
     if (catalog?.matchLevel === 'name') flags.push('name_only_match');
     else if (catalog?.marketPrice != null) { market = catalog.marketPrice; source = 'tcgplayer'; key = catalog.priceKey || null; }

@@ -4,7 +4,7 @@
 import { readCard, fetchImage, SNAP_MODELS } from './card-vision.js';
 import { lookupCard, resolveCatalog } from './card-catalog.js';
 import { ebayMedianFor } from './market.js';
-import { applyIdentification, scoreTrial, titleNumber, SNAP_DEFAULTS, CATALOG_GAMES } from './snap-logic.js';
+import { applyIdentification, scoreTrial, titleNumber, SNAP_DEFAULTS, CATALOG_GAMES, catalogPriceFits } from './snap-logic.js';
 import { usageRow, logUsage, checkBudget, costOf } from './ai-usage.js';
 import { autoCropOnSnap } from './snap-photos.js';
 
@@ -103,7 +103,7 @@ export async function identifySnapItem({ db, userId, item, deps = {} }) {
     const duplicateItemId = await findDuplicate(db, userId, r.read).catch(() => null);
     // No usable catalog price (another game or language, or a printing the catalog lacks): use eBay's middle price.
     let ebayMedian = null;
-    const hasCatalogPrice = catalog?.marketPrice != null && /^english$/i.test(r.read.language || 'English');
+    const hasCatalogPrice = catalog?.marketPrice != null && catalogPriceFits(r.read, catalog);
     if (!hasCatalogPrice && r.read.is_trading_card && !r.read.graded && r.read.game !== 'sports' && (deps.browseSearch || process.env.EBAY_APP_ID)) {
       const acct = await db.from('ebay_accounts').select('ebay_username').eq('user_id', userId).maybeSingle();
       ebayMedian = await ebayMedianFor(r.read, { ownSeller: acct.data?.ebay_username || null, deps }).catch((e) => { console.error('ebay median', e.message); return null; });

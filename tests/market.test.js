@@ -58,7 +58,7 @@ function marketDb(extra = {}) {
   return fakeDb({ ebay_listings: listings.map((l) => ({ ...l })), listing_market: [], ebay_accounts: [{ user_id: U, ebay_username: 'jacksonseller' }], settings: [], api_usage: [], ...extra });
 }
 
-test('refresh: reads titles once in one AI call, prices English cards from the catalog, finds competition, logs the fee', async () => {
+test('refresh: reads titles once in one AI call, prices English and Japanese cards from the catalog, finds competition, logs the fee', async () => {
   const db = marketDb();
   const calls = { parse: 0, catalog: [], search: [] };
   const deps = {
@@ -71,19 +71,24 @@ test('refresh: reads titles once in one AI call, prices English cards from the c
         [2, parsed({ card_name: 'Wartortle', collector_number: '171/165', language: 'Japanese', finish: 'holo' })],
       ]) };
     },
-    lookupCard: async (p) => { calls.catalog.push(p.card_name); return { source: 'tcgdex', id: 'sv02-035', name: 'Fuecoco', setName: 'Paldea Evolved', number: '035/193', marketPrice: 0.27, priceKey: 'reverse-holofoil', matchLevel: 'exact' }; },
+    lookupCard: async (p) => {
+      calls.catalog.push(p.card_name);
+      if (p.language === 'Japanese') return { source: 'tcgcsv', language: 'Japanese', id: '566516', name: 'Wartortle', setName: 'SV2a: Pokemon Card 151', number: '171/165', marketPrice: 6.1, priceKey: 'Japanese, Holofoil', matchLevel: 'exact' };
+      return { source: 'tcgdex', id: 'sv02-035', name: 'Fuecoco', setName: 'Paldea Evolved', number: '035/193', marketPrice: 0.27, priceKey: 'reverse-holofoil', matchLevel: 'exact' };
+    },
     browseSearch: async ({ q }) => { calls.search.push(q); return { items: q.startsWith('Fuecoco') ? [item('Fuecoco 035/193 Reverse Holo', 0.99), item('Fuecoco 035/193 Reverse Holo', 0.5, 1, 'jacksonseller')] : [item('Wartortle 171/165 Japanese', 3.5)] }; },
   };
   const r = await refreshMarket({ db, userId: U, deps });
   assert.equal(calls.parse, 1);
-  assert.deepEqual(calls.catalog, ['Fuecoco']);                       // Japanese card: no English catalog price
+  assert.deepEqual(calls.catalog, ['Fuecoco', 'Wartortle']);          // Japanese Pokémon: TCGplayer's Japanese table
   assert.deepEqual(calls.search, ['Fuecoco 035/193', 'Wartortle 171/165 Japanese']); // sticker sheet: not searched
   assert.equal(r.processed, 3);
   assert.equal(r.remaining, 0);
   const row = (id) => db.tables.listing_market.find((x) => x.item_id === id);
   assert.equal(row('1').market_price, 0.27);
   assert.equal(row('1').comp_low, 2.24);                               // his own $0.50 listing excluded
-  assert.equal(row('3').market_price, undefined);
+  assert.equal(row('3').market_price, 6.1);
+  assert.equal(row('3').market_price_key, 'Japanese, Holofoil');
   assert.equal(row('3').comp_low, 4.75);
   assert.equal(row('2').error, 'Not a single card');
   assert.equal(db.tables.api_usage[0].purpose, 'title_parse');

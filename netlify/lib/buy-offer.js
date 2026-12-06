@@ -8,13 +8,14 @@ import { ebayMedianFor } from './market.js';
 import { usageRow, logUsage, checkBudget } from './ai-usage.js';
 import { loadSnapSettings, BudgetError } from './snap-identify.js';
 import { splitCost } from './cost-split.js';
-import { applyIdentification, suggestPrice, buildTitle, buildDescription, CONFIDENCE_OK, CATALOG_GAMES } from './snap-logic.js';
+import { applyIdentification, suggestPrice, buildTitle, buildDescription, CONFIDENCE_OK, CATALOG_GAMES, catalogHasLanguage, catalogPriceFits } from './snap-logic.js';
 import { tiersFrom, marketOf, offerTotals } from './offer-logic.js';
 
 async function must(p) { const { data, error } = await p; if (error) throw new Error(error.message); return data; }
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 
-// Market value for one read card: TCGplayer (catalog) for English cards of the catalog games, otherwise the
+// Market value for one read card: TCGplayer (catalog) for English cards of the catalog games and Japanese
+// Pokémon, otherwise the
 // median of comparable eBay Buy It Now listings. Returns the item fields to store.
 export async function valueCard(read, { ownSeller = null, deps = {} } = {}) {
   const flags = [];
@@ -24,8 +25,9 @@ export async function valueCard(read, { ownSeller = null, deps = {} } = {}) {
   let catalog = null;
   let market = null;
   let source = null;
-  if (read.is_trading_card && CATALOG_GAMES.includes(read.game) && /^english$/i.test(read.language || 'English')) {
+  if (read.is_trading_card && CATALOG_GAMES.includes(read.game) && catalogHasLanguage(read.game, read.language)) {
     catalog = await (deps.lookupCard || lookupCard)(read).catch(() => null);
+    if (catalog && !catalogPriceFits(read, catalog)) catalog = null;   // another language's printing
     if (catalog?.versions > 1) flags.push('multiple_versions');
     if (catalog?.matchLevel === 'name') flags.push('name_only_match');
     else if (catalog?.marketPrice != null) { market = catalog.marketPrice; source = 'tcgplayer'; }
