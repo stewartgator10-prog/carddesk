@@ -63,7 +63,7 @@ const NAMES = { tl: 'top-left', tr: 'top-right', br: 'bottom-right', bl: 'bottom
 const clamp = (v) => Math.max(0, Math.min(1, v));
 
 // Drag the four handles onto the card's corners (or use arrow keys). Apply straightens the card and
-// crops it to card shape so it fills the photo; outside the rounded corners turns white. The card
+// crops it to card shape so it fills the photo, with a thin strip of the real background around it. The card
 // itself is never retouched, and the original photo is kept.
 export function PhotoEditor({ it, path, onApply, onAuto, onClose }) {
   const edit = (it.photo_edits || {})[path];
@@ -116,7 +116,7 @@ export function PhotoEditor({ it, path, onApply, onAuto, onClose }) {
           <button className="btn-icon" aria-label="Close" disabled={!!busy} onClick={onClose}><X size={16} /></button>
         </div>
         <div className="ink-dim" style={{ fontSize: '0.8rem', lineHeight: 1.45 }}>
-          Drag the four dots onto the card's corners{it.extraction?.graded ? ' (the slab\'s outer corners)' : ''}. For a rounded corner, put the dot where the two edges would meet. The card is straightened to fill the photo and everything outside it turns white. The card itself isn't retouched, and your original photo is kept.
+          Drag the four dots onto the card's corners{it.extraction?.graded ? ' (the slab\'s outer corners)' : ''}. For a rounded corner, put the dot where the two edges would meet. The card is straightened to fill the photo, with a thin strip of your background kept around it. The card itself isn't retouched, and your original photo is kept.
         </div>
         <div style={{ textAlign: 'center', background: 'var(--well)', borderRadius: 8, padding: 8 }}>
           {url ? (

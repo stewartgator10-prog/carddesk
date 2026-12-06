@@ -34,7 +34,7 @@ test('manual crop: new edited file in the same place, original kept, check reset
   assert.equal(a.photo_edits[edited].by, 'manual');
   assert.ok(db.files[`${U}/b/c1-x-1.jpg`], 'original kept');
   const out = decodeJpeg(db.files[edited]);
-  assert.equal(out.width, 1200 + 72); assert.equal(out.height, Math.round(1200 * 88 / 63) + 72);   // card proportions plus a thin white margin
+  assert.equal(out.width, 1200 + 72); assert.equal(out.height, Math.round(1200 * 88 / 63) + 72);   // card proportions plus a thin margin of background
   assert.equal(a.publish_state, null); assert.equal(a.ebay_picture_urls, null);
 
   const b = await applyCrop({ db, userId: U, item: db.tables.snap_items[0], path: edited, corners });

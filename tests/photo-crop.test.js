@@ -1,4 +1,4 @@
-// Card photo straightening: corner refinement, perspective warp, white corners, card unchanged.
+// Card photo straightening: corner refinement, perspective warp with a margin, nothing recoloured.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import jpeg from 'jpeg-js';
@@ -44,7 +44,7 @@ test('refinement moves rough AI corners onto the real card edges', () => {
   assert.ok(err(fixed) < 5, `refined error ${err(fixed)} px`);
 });
 
-test('the straightened card fills the image with a thin white margin; the table is gone; the card is unchanged', () => {
+test('the straightened card fills the image with a thin margin of the real background; nothing is recoloured', () => {
   const { img, frac } = scene();
   const out = warpCard(img, frac, { aspect: 63 / 88, outWidth: 630 });
   const mp = Math.round(0.03 * 630);
@@ -52,12 +52,14 @@ test('the straightened card fills the image with a thin white margin; the table 
   assert.deepEqual(out.card, { x: mp, y: mp, width: 630, height: 880 });
   const px = (x, y) => Array.from(out.data.slice((y * out.width + x) * 4, (y * out.width + x) * 4 + 3));
   const near = (a, b, t = 3) => a.every((v, i) => Math.abs(v - b[i]) <= t);
-  // Margin and corners: white, no table colour left anywhere outside the card.
-  for (const [x, y] of [[1, 1], [out.width - 2, out.height - 2], [mp >> 1, out.height >> 1], [out.width >> 1, mp - 3]]) assert.deepEqual(px(x, y), [255, 255, 255], `white at ${x},${y}`);
+  // Margin: the table as photographed, not white.
+  for (const [x, y] of [[1, 1], [out.width - 2, out.height - 2], [mp >> 1, out.height >> 1], [out.width >> 1, mp - 6]]) assert.ok(near(px(x, y), [40, 45, 50], 4), `background kept at ${x},${y}: ${px(x, y)}`);
   // The card: colours untouched, right up to its edges.
   assert.ok(near(px(mp + 315, mp + 600), [225, 215, 160]), 'card colour kept');
   assert.ok(near(px(mp + 315, mp + 220), [200, 30, 30]), 'stripe kept');
   assert.ok(near(px(mp + 4, mp + 700), [225, 215, 160], 12), `card reaches its own edge: ${px(mp + 4, mp + 700)}`);
+  // No pure white anywhere (no fill was added).
+  for (let i = 0; i < out.data.length; i += 4 * 97) assert.ok(!(out.data[i] === 255 && out.data[i + 1] === 255 && out.data[i + 2] === 255), 'no white fill');
 });
 
 // A card with a light outer border and a much darker inner frame (the artwork), on a mid-grey table:
@@ -96,10 +98,8 @@ test('an inner frame line does not pull the crop inward: the whole card, corners
     [cx + 8, cy + 8], [cx + cw - 9, cy + 8], [cx + 8, cy + ch - 9], [cx + cw - 9, cy + ch - 9]]) {
     assert.ok(yellow(px(Math.round(x), Math.round(y))), `card border at ${Math.round(x)},${Math.round(y)}: ${px(Math.round(x), Math.round(y))}`);
   }
-  // No grey table anywhere in the margin.
-  for (let x = 0; x < out.width; x += 7) for (const y of [2, cy - 4, cy + ch + 3, out.height - 3]) {
-    const p = px(x, y); assert.ok(!(Math.abs(p[0] - 120) < 15 && Math.abs(p[1] - 118) < 15 && Math.abs(p[2] - 112) < 15), `table left at ${x},${y}`);
-  }
+  // The margin is the table as photographed.
+  const p = px(2, Math.round(cy + ch / 2)); assert.ok(Math.abs(p[0] - 120) < 6 && Math.abs(p[1] - 118) < 6 && Math.abs(p[2] - 112) < 6, `table kept: ${p}`);
 });
 
 test('even with tight corners and no refinement (a manual crop), the margin keeps the card edge', () => {
@@ -110,12 +110,12 @@ test('even with tight corners and no refinement (a manual crop), the margin keep
   const { x: cx, y: cy, height: ch } = out.card;
   const px = (x, y) => Array.from(out.data.slice((y * out.width + x) * 4, (y * out.width + x) * 4 + 3));
   // The real edge lies inside the margin now; the card's yellow border is still there just outside the
-  // tight rectangle, and beyond it the table has been whitened.
+  // tight rectangle, and beyond it is the table, untouched.
   const row = Math.round(cy + ch / 2);
   let sawYellow = false;
   for (let x = 0; x < cx + 6; x++) { const p = px(x, row); if (p[0] > 200 && p[1] > 170 && p[2] < 120) sawYellow = true; }
   assert.ok(sawYellow, 'card border kept in the margin');
-  assert.deepEqual(px(1, row), [255, 255, 255]);
+  const t = px(1, row); assert.ok(Math.abs(t[0] - 120) < 6 && Math.abs(t[1] - 118) < 6, `table kept: ${t}`);
 });
 
 test('the whole job on a JPEG: refine, straighten, encode; bad corners are refused', () => {

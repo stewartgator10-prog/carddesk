@@ -77,7 +77,7 @@ function CardFan() {
 const FEATURES = [
   ['Identify any card from a photo', 'Pokémon, Magic, Yu-Gi-Oh!, One Piece, Lorcana and more, including Japanese cards. The AI reads the name, number, set, rarity and finish, and flags possible misprints.'],
   ['Priced from the market', 'Matched to TCGplayer prices through each game\'s catalog, or to recent eBay sales when there\'s no catalog price. Your markup, minimum and price ending are applied for you.'],
-  ['Photos that sell', 'Every snap is straightened and cropped so the card fills the frame, with clean white around the corners. The card itself is never retouched, and you can undo any edit.'],
+  ['Photos that sell', 'Every snap is straightened and cropped so the card fills the frame, edges and corners included. The card itself is never retouched, and you can undo any edit.'],
   ['Titles and descriptions written for eBay', '70 to 80 character titles that lead with the card name and number, and a plain-English description of the card.'],
   ['A repricer that watches the market', 'Compare every live listing with market prices and competing listings, change prices in bulk and turn Best Offer on or off.'],
   ['Collection tracking with sell alerts', 'Scan your personal collection, watch its value every night and get an alert when a card hits your target price or growth.'],

@@ -1151,7 +1151,7 @@ function ListingSetup({ s, set }) {
         <label style={{ display: 'flex', gap: 6, alignItems: 'center', margin: 0, fontSize: '0.8rem', textTransform: 'none', letterSpacing: 0, color: 'var(--ink)' }}>
           <input type="checkbox" style={{ width: 'auto' }} checked={s.snapAutoCrop !== false} onChange={(e) => set('snapAutoCrop', e.target.checked)} /> Straighten &amp; crop photos automatically
         </label>
-        <div className="ink-faint" style={{ fontSize: '0.7rem' }}>Each snap is straightened and cropped so the card fills the photo, with white outside its corners. Uses the corners the AI already found while reading the card (no extra cost on snaps; about a cent for each photo you add later). The card itself is never retouched, the original is kept, and "Undo edit" on any photo puts it back.</div>
+        <div className="ink-faint" style={{ fontSize: '0.7rem' }}>Each snap is straightened and cropped so the card fills the photo, with a thin strip of the background kept around its edges. Uses the corners the AI already found while reading the card (no extra cost on snaps; about a cent for each photo you add later). The card itself is never retouched, the original is kept, and "Undo edit" on any photo puts it back.</div>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr 1fr', gap: 10, alignItems: 'end' }}>
         <label style={{ display: 'flex', gap: 6, alignItems: 'center', margin: 0, fontSize: '0.8rem', textTransform: 'none', letterSpacing: 0, color: 'var(--ink)' }}>

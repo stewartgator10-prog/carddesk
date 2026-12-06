@@ -177,7 +177,7 @@ export function buildServer(ctx) {
 
   server.registerTool('edit_card_photos', {
     title: 'Edit a card\'s listing photos',
-    description: 'A snapped card\'s eBay photos (photo_number is 1-based, 1 = main photo). auto_fix: the AI straightens and crops the photo (or every unedited photo when photo_number is left out) so the card fills it with white outside its corners, about a cent each; the card itself is never retouched and the original is kept. undo: put photo_number\'s original back. set_order: order = photo numbers in the new order, main first; photos left out are removed. update_ebay: for a card already live on eBay, replace the listing\'s photos with the current ones; changes the LIVE listing, so tell the user and get an explicit yes first, then pass user_confirmed=true.',
+    description: 'A snapped card\'s eBay photos (photo_number is 1-based, 1 = main photo). auto_fix: the AI straightens and crops the photo (or every unedited photo when photo_number is left out) so the card fills it (a thin strip of the real background stays around the edges), about a cent each; the card itself is never retouched and the original is kept. undo: put photo_number\'s original back. set_order: order = photo numbers in the new order, main first; photos left out are removed. update_ebay: for a card already live on eBay, replace the listing\'s photos with the current ones; changes the LIVE listing, so tell the user and get an explicit yes first, then pass user_confirmed=true.',
     inputSchema: {
       id: z.string().describe('Card id from list_cards'),
       action: z.enum(['auto_fix', 'undo', 'set_order', 'update_ebay']),
