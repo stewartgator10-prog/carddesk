@@ -40,7 +40,7 @@ const EDIT = { readOnlyHint: false, destructiveHint: false, idempotentHint: true
 
 export function buildServer(ctx) {
   const server = new McpServer({ name: 'carddesk', version: '1.0.0' }, {
-    instructions: 'CardDesk is a trading card seller\'s workspace. Cards are photographed in the CardDesk Snap tab on a phone, identified by AI, then reviewed, approved, checked with eBay and published. Prices are USD. Always show the user what you are about to change on eBay and get a clear yes before publish_cards. The seller also keeps a personal collection (collection_summary, list_collection, update_collection): cards held, valued nightly, with alerts when a card is ready to review for listing; send_collection_to_listing moves them into the Snap queue. Live eBay listings: list_listings, set_best_offer and change_listing_prices change real listings and need the user\'s explicit yes (user_confirmed=true), like publish_cards. Photos: edit_card_photos straightens and crops a card\'s photos so the card fills them, reorders or removes them, and (with the user\'s yes) sends them to a card already live on eBay.',
+    instructions: 'CardDesk is a trading card seller\'s workspace. Cards are photographed in the CardDesk Snap tab on a phone, identified by AI, then reviewed, approved, checked with eBay and published. Prices are USD. Always show the user what you are about to change on eBay and get a clear yes before publish_cards. The seller also keeps a personal collection (collection_summary, list_collection, update_collection): cards held, valued nightly, with alerts when a card is ready to review for listing; send_collection_to_listing moves them into the Snap queue. Live eBay listings: list_listings, set_best_offer, change_listing_prices, promote_listings, start_sale and end_sale change real listings and need the user\'s explicit yes (user_confirmed=true), like publish_cards. Photos: edit_card_photos straightens and crops a card\'s photos so the card fills them, reorders or removes them, and (with the user\'s yes) sends them to a card already live on eBay.',
   });
   const run = (name, fn) => async (args) => {
     console.info('mcp tool', name, ctx.userId);
@@ -174,6 +174,40 @@ export function buildServer(ctx) {
       confirm_large_changes: z.boolean().optional(),
     }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, run('change_listing_prices', (c, a) => tools.changeListingPrices(c, a)));
+
+  const live = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+  const confirmed = z.boolean().describe('true only after the user explicitly approved this change');
+  const targets = {
+    item_ids: z.array(z.string()).min(1).max(500).optional().describe('item_ids from list_listings'),
+    all_live: z.boolean().optional().describe('true = every live eBay listing (instead of item_ids)'),
+  };
+
+  server.registerTool('promote_listings', {
+    title: 'Promoted Listings on or off',
+    description: 'Changes LIVE eBay listings: turns on eBay Promoted Listings (ads, cost per sale) at ad_rate % of the sale price (2 to 100, one decimal; eBay charges it only when a promoted listing sells), changes the rate of listings already promoted, or with ad_rate "off" stops promoting them. Pick listings with item_ids, or all_live=true. Before calling: tell the user which listings and the rate, get an explicit yes, then pass user_confirmed=true. list_listings shows promoted_ad_rate per listing.',
+    inputSchema: { ...targets, ad_rate: z.union([z.number().min(2).max(100), z.literal('off')]).describe('Ad rate in %, or "off"'), user_confirmed: confirmed },
+    annotations: live,
+  }, run('promote_listings', (c, a) => tools.promoteListingsTool(c, a)));
+
+  server.registerTool('start_sale', {
+    title: 'Put listings on sale',
+    description: 'Changes LIVE eBay listings: starts an eBay sale (markdown) of percent_off % (whole number 5 to 80) on Buy It Now listings for days days (1 to 45), starting in about 2 minutes; buyers see the old price crossed out. Pick listings with item_ids, or all_live=true. eBay only allows sales for sellers with an eBay Store, and changing a card\'s price while it is on sale takes it out of the sale. Before calling: tell the user which listings, the % off and the length, get an explicit yes, then pass user_confirmed=true. Returns the sale_id.',
+    inputSchema: { ...targets, percent_off: z.number().int().min(5).max(80), days: z.number().int().min(1).max(45), name: z.string().max(60).optional().describe('Optional sale name for Seller Hub'), user_confirmed: confirmed },
+    annotations: live,
+  }, run('start_sale', (c, a) => tools.startSaleTool(c, a)));
+
+  server.registerTool('end_sale', {
+    title: 'End a sale early',
+    description: 'Changes LIVE eBay listings: ends a sale started from CardDesk (sale_id from list_sales or start_sale). A sale that has not started is cancelled; a running sale ends in a few minutes, or 24 hours after it started if that is later (eBay\'s minimum). Get the user\'s explicit yes, then pass user_confirmed=true.',
+    inputSchema: { sale_id: z.string(), user_confirmed: confirmed },
+    annotations: live,
+  }, run('end_sale', (c, a) => tools.endSaleTool(c, a)));
+
+  server.registerTool('list_sales', {
+    title: 'List sales',
+    description: 'Sales started from CardDesk that are scheduled, running, or ended in the last week: sale_id, % off, listings, start and end, status.',
+    inputSchema: {}, annotations: READ,
+  }, run('list_sales', (c) => tools.listSalesTool(c)));
 
   server.registerTool('edit_card_photos', {
     title: 'Edit a card\'s listing photos',

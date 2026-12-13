@@ -12,6 +12,7 @@ import { setBestOffer, revisePrices } from './trading-price.js';
 import { recordPriceChanges } from './seller-adapter.js';
 import { autoCrop, undoEdit, setPhotoOrder, pushPhotosToEbay, photosOutOfDate } from './snap-photos.js';
 import { validateChanges, checkAgainstListings } from '../functions/seller-reprice.js';
+import { promoteListings, unpromoteListings, startSale, endSale, listSales } from './ebay-promotions.js';
 
 export const MAX_CHECK_PER_CALL = 6;     // each check uploads photos + calls eBay; keeps a call well under the time limit
 export const MAX_PUBLISH_PER_CALL = 10;
@@ -315,7 +316,7 @@ export async function sendCollectionToListing({ db, userId }, { ids }) {
 
 // ---------- live eBay listings ----------
 export async function listListings({ db, userId }, { search = '', limit = 50 } = {}) {
-  let rows = await must(db.from('ebay_listings').select('item_id, title, price, listing_type, quantity_available, best_offer, view_url, start_time').eq('user_id', userId).eq('status', 'Active'));
+  let rows = await must(db.from('ebay_listings').select('item_id, title, price, listing_type, quantity_available, best_offer, view_url, start_time, promo_rate, sale_id, sale_pct, sale_ends_at').eq('user_id', userId).eq('status', 'Active'));
   if (search) { const q = String(search).toLowerCase(); rows = rows.filter((r) => String(r.title || '').toLowerCase().includes(q)); }
   const market = await must(db.from('listing_market').select('item_id, market_price, comp_low, comp_count').eq('user_id', userId));
   const m = new Map(market.map((x) => [x.item_id, x]));
@@ -327,6 +328,8 @@ export async function listListings({ db, userId }, { search = '', limit = 50 } =
       best_offer: r.best_offer ?? 'unknown', quantity: r.quantity_available, url: r.view_url,
       tcgplayer_market: m.get(r.item_id)?.market_price != null ? Number(m.get(r.item_id).market_price) : null,
       ebay_low_competitor: m.get(r.item_id)?.comp_low != null ? Number(m.get(r.item_id).comp_low) : null,
+      promoted_ad_rate: r.promo_rate != null ? Number(r.promo_rate) : null,
+      sale: r.sale_id && r.sale_ends_at && Date.parse(r.sale_ends_at) > Date.now() ? { sale_id: r.sale_id, percent_off: r.sale_pct, ends_at: r.sale_ends_at } : null,
     })),
   };
 }
@@ -375,6 +378,54 @@ export async function changeListingPrices({ db, userId, getToken, deps = {} }, {
     results: results.map((r) => ({ item_id: r.itemId, ok: r.ok, price: r.price, error: r.error || null, notes: r.warnings?.length ? r.warnings : undefined })),
     note: 'If eBay refused a price because of Best Offer, set_best_offer with enabled=false (after the user\'s yes) and try again.',
   };
+}
+
+// ---------- promotions on live listings ----------
+async function promoTargets(db, userId, item_ids, all_live) {
+  if (all_live === true) {
+    const rows = await must(db.from('ebay_listings').select('item_id').eq('user_id', userId).eq('status', 'Active'));
+    return rows.map((r) => String(r.item_id));
+  }
+  const ids = [...new Set((item_ids || []).map(String))];
+  if (!ids.length) throw toolError('Give item_ids from list_listings, or all_live=true for every live listing.');
+  return ids;
+}
+const promoErr = (e) => { if (e.toolError) throw e; throw toolError(e.message); };
+const promoCap = (ids) => { if (ids.length > MAX_PROMO_PER_CALL) throw toolError(`Up to ${MAX_PROMO_PER_CALL} listings per call; call again for the rest.`); return ids; };
+export const MAX_PROMO_PER_CALL = 500;
+
+export async function promoteListingsTool({ db, userId, getToken, deps = {} }, { item_ids, all_live = false, ad_rate, user_confirmed }) {
+  const off = ad_rate === 'off' || ad_rate === 0 || ad_rate === null;
+  if (user_confirmed !== true) {
+    throw toolError(off
+      ? 'This turns Promoted Listings off on live eBay listings. Tell the user which listings, get a clear yes, then call again with user_confirmed=true.'
+      : 'This turns on Promoted Listings (eBay ads) for live listings. eBay charges the ad rate as a % of the sale price, only when a promoted listing sells. Tell the user which listings and the ad rate, get a clear yes, then call again with user_confirmed=true.');
+  }
+  const ids = promoCap(await promoTargets(db, userId, item_ids, all_live));
+  if (!ids.length) return { changed: 0, results: [], note: 'No live listings.' };
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try {
+    return off ? await unpromoteListings(lib, { itemIds: ids }) : await promoteListings(lib, { itemIds: ids, rate: ad_rate });
+  } catch (e) { return promoErr(e); }
+}
+
+export async function startSaleTool({ db, userId, getToken, deps = {} }, { item_ids, all_live = false, percent_off, days, name, user_confirmed }) {
+  if (user_confirmed !== true) throw toolError('This puts live eBay listings on sale: buyers see the price cut with the old price crossed out. Tell the user which listings, the % off and how many days, and that changing the price of a card in the sale takes it out of the sale. Get a clear yes, then call again with user_confirmed=true.');
+  const ids = promoCap(await promoTargets(db, userId, item_ids, all_live));
+  if (!ids.length) return { started: false, results: [], note: 'No live listings.' };
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try { return await startSale(lib, { itemIds: ids, pct: percent_off, days, name }); } catch (e) { return promoErr(e); }
+}
+
+export async function endSaleTool({ db, userId, getToken, deps = {} }, { sale_id, user_confirmed }) {
+  if (user_confirmed !== true) throw toolError('This ends a sale on live eBay listings early. Tell the user which sale, get a clear yes, then call again with user_confirmed=true.');
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try { return await endSale(lib, { saleId: sale_id }); } catch (e) { return promoErr(e); }
+}
+
+export async function listSalesTool({ db, userId }) {
+  const sales = await listSales({ db, userId });
+  return { count: sales.length, sales: sales.map(({ item_ids, ...s }) => ({ ...s, sale_id: s.id, item_ids })) };
 }
 
 // A card's photos. Photo numbers are 1-based in eBay order; photo 1 is the main photo.
