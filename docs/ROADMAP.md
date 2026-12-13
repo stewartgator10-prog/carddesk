@@ -31,6 +31,7 @@ Plan: the lowest plan that includes it on Tyche Cards.
 | Repricer with market and competing listings | Pro | Live | |
 | Best Offer on/off, 90% auto-accept/decline; 2% promotion on new listings | Pro | Live | |
 | Promotions on live listings: Promoted Listings at a chosen ad rate, and sales (5–80% off, 1–45 days), for picked cards or all; Repricer and the AI connector | Pro | Live | Sales need an eBay Store |
+| Offers to watchers (eBay's offers to interested buyers, % off or a set price, 2 days) and promotion results (sales by discount, watcher offer, Promoted Listings or none, plus eBay's per-discount report); Repricer and the AI connector | Pro | Live | Next: promotion builder (order/volume discounts, coupons, targeting, dates), then combined shipping |
 | Scheduled markdowns (e.g. -5% every 14 days unsold) | Pro | Idea | |
 | Price history charts per card | Pro | Idea | |
 
