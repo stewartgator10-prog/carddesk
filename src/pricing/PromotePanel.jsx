@@ -3,17 +3,9 @@
 import React, { useEffect, useState } from 'react';
 import { Loader, Megaphone, Tag, X } from 'lucide-react';
 import { askConfirm } from '../lib/dialog.jsx';
-import { apiFetch } from '../lib/supabase.js';
-
-async function call(body) {
-  const res = await apiFetch('/api/ebay-promotions', {
-    method: body ? 'POST' : 'GET',
-    ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
-  });
-  const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok || data.error) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
-  return data;
-}
+import { promoCall as call } from './promoApi.js';
+import WatcherOffers from './WatcherOffers.jsx';
+import PromoResults from './PromoResults.jsx';
 
 const day = (iso) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 const time = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -33,6 +25,7 @@ export default function PromotePanel({ selected, listings, demo, defaultRate, on
   const [busy, setBusy] = useState(null);
   const [sales, setSales] = useState([]);
   const [hidden, setHidden] = useState(false);   // plan doesn't include promotions
+  const [view, setView] = useState('promote');
 
   async function loadSales() {
     try { const d = await call(); setSales(d.sales || []); if (d.sync?.changed) onReload?.(); }
@@ -103,8 +96,18 @@ export default function PromotePanel({ selected, listings, demo, defaultRate, on
 
   const spin = (k) => (busy === k ? <Loader size={14} className="spin" /> : null);
   const open = sales.filter((s) => s.status !== 'ended');
+  const tabs = [['promote', 'Promote & sales'], ['watchers', 'Offers to watchers'], ['results', 'Results']];
   return (
     <div style={{ display: 'grid', gap: 12, borderTop: '1px solid var(--line-soft)', paddingTop: 12 }} aria-label="Promotions">
+      <div role="tablist" aria-label="Promotion tools" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {tabs.map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={view === k} className="btn-ghost" onClick={() => setView(k)}
+            style={{ padding: '6px 12px', fontSize: '0.78rem', fontWeight: 700, ...(view === k ? { background: 'var(--ink)', color: 'var(--paper)', borderColor: 'var(--ink)' } : {}) }}>{label}</button>
+        ))}
+      </div>
+      {view === 'watchers' && <WatcherOffers demo={demo} notify={notify} />}
+      {view === 'results' && <PromoResults demo={demo} />}
+      {view === 'promote' && <>
       <div className="ink-dim" style={{ fontSize: '0.75rem' }}>PROMOTE · {n} selected <span className="ink-faint">(tick listings below, or the top box for all)</span></div>
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <div style={{ width: 120 }}><label htmlFor="promo-rate">Ad rate %</label>
@@ -144,6 +147,7 @@ export default function PromotePanel({ selected, listings, demo, defaultRate, on
           ))}
         </div>
       )}
+      </>}
     </div>
   );
 }

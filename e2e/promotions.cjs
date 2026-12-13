@@ -27,8 +27,21 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
   await page.route('**/api/**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
   await page.route('**/api/billing', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ enabled: false }) }));
   await page.route('**/api/seller-listings', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ demo: false, listings }) }));
-  await page.route('**/api/ebay-promotions', (route) => {
+  await page.route(/\/api\/ebay-promotions(\?.*)?$/, (route) => {
     const req = route.request();
+    const view = new URL(req.url()).searchParams.get('view');
+    if (req.method() === 'GET' && view === 'watchers') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ demo: false, count: 3, listings: [
+      { item_id: '103', title: 'Pikachu ex 132/106 Surging Sparks NM', price: 260, watchers: 14, buy_it_now: true, on_sale: null, last_offer: null },
+      { item_id: '101', title: 'Charizard ex 199/165 Pokemon 151 SIR NM', price: 120, watchers: 5, buy_it_now: true, on_sale: null, last_offer: { pct: 10, price: 108, buyers: 3, sent_at: new Date(Date.now() - 5 * 3600000).toISOString(), open: true } },
+      { item_id: '102', title: 'Mew ex 151/165 Pokemon 151 Holo NM', price: 9.5, watchers: 2, buy_it_now: true, on_sale: null, last_offer: null },
+    ] }) });
+    if (req.method() === 'GET' && view === 'results') { calls.push('results ' + new URL(req.url()).searchParams.get('days')); return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ demo: false, days: 30, sales: 9, revenue: 412.5, promoted_share: 61, orders_synced_at: new Date().toISOString(), offers_sent: { listings: 3, buyers: 7 },
+      groups: [
+        { key: 'promo:P1', label: '15% off sale', kind: 'discount', sales: 3, items: 3, revenue: 140, discount: 24.7, ad_fees: 0, avg_sale: 46.67 },
+        { key: 'watcher_offers', label: 'Offer to watchers', kind: 'offer', sales: 2, items: 2, revenue: 92, discount: 0, ad_fees: 0, avg_sale: 46 },
+        { key: 'ads', label: 'Promoted Listings', kind: 'ads', sales: 1, items: 1, revenue: 20, discount: 0, ad_fees: 1.2, avg_sale: 20 },
+        { key: 'none', label: 'No promotion', kind: 'none', sales: 3, items: 3, revenue: 160.5, discount: 0, ad_fees: 0, avg_sale: 53.5 }],
+      ebay: { promotions: [{ id: 'P1', type: 'MARKDOWN_SALE', sales: 140, total_sales: 412.5, orders: 3, items: 3, discount: 24.7, lift_pct: 18 }] } }) }); }
     if (req.method() === 'GET') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ demo: false, sales }) });
     const b = JSON.parse(req.postData()); calls.push(`${b.action} ${(b.itemIds || []).join(',')}${b.rate ? ' @' + b.rate : ''}${b.pct ? ' ' + b.pct + '%x' + b.days : ''}${b.saleId ? ' ' + b.saleId : ''}`);
     const ok = (b.itemIds || []).map((id) => ({ item_id: id, ok: true }));
@@ -39,6 +52,7 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
       sales = [s];
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ started: true, sale: { id: 'P1', pct: b.pct, starts_at: s.starts_at, ends_at: s.ends_at }, results: ok }) });
     }
+    if (b.action === 'send_offers') { calls.push('send_offers ' + b.offers.map((o) => o.itemId + (o.pct ? '@' + o.pct + '%' : '=$' + o.price)).join(',') + ' msg:' + !!b.message); return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sent: b.offers.length, buyers: 4, results: b.offers.map((o) => ({ item_id: o.itemId, ok: true, buyers: 2 })) }) }); }
     if (b.action === 'end_sale') { sales = []; return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ended: true, ends_at: new Date().toISOString() }) }); }
     return route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"?"}' });
   });
@@ -95,6 +109,41 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
   await page.getByRole('alertdialog').getByRole('button', { name: 'End sale' }).click();
   await page.getByText(/Sale cancelled/).waitFor();
   log.push('end: ' + calls[calls.length - 1] + ' | badges ' + await page.getByText(/^Sale 20%/).count());
+
+  // ---- Offers to watchers ----
+  await panel.getByRole('tab', { name: 'Offers to watchers' }).click();
+  await panel.getByRole('button', { name: 'Find watched listings' }).click();
+  const wl = panel.getByRole('list', { name: 'Watched listings' });
+  await wl.waitFor();
+  log.push('watched: ' + (await wl.getByRole('listitem').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').slice(0, 90)).join(' || '));
+  log.push('ticked (open offer starts unticked): ' + (await wl.locator('input[type=checkbox]:checked').count()));
+  await panel.getByLabel('Offer price for Mew ex 151/165 Pokemon 151 Holo NM').fill('8.50');
+  await panel.getByRole('button', { name: /^Send 2 offers/ }).click();
+  dlg = page.getByRole('alertdialog');
+  log.push('offer asks: ' + (await dlg.innerText()).replace(/\s+/g, ' ').slice(0, 320));
+  log.push('sent before yes: ' + calls.filter((c) => c.startsWith('send_offers')).length);
+  await page.screenshot({ path: OUT + '/promo-offer-confirm.png' });
+  await dlg.getByRole('button', { name: 'Send 2 offers' }).click();
+  await page.getByText(/Offers sent on 2 listings/).waitFor();
+  log.push('offers: ' + calls[calls.length - 1]);
+  await panel.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: OUT + '/promo-watchers-390.png', fullPage: true });
+  log.push('watchers overflow px: ' + await overflow(page));
+
+  // ---- Results ----
+  await panel.getByRole('tab', { name: 'Results' }).click();
+  const res = panel.getByRole('table', { name: 'Sales by promotion' });
+  await res.waitFor();
+  log.push('results rows: ' + (await res.getByRole('rowheader').allInnerTexts()).join(' | '));
+  log.push('results summary: ' + (await panel.getByText(/came with a promotion/).innerText()));
+  log.push('ebay lift: ' + await panel.getByText('sales lift 18%').count());
+  await panel.getByLabel('Period').selectOption('90');
+  await page.waitForTimeout(300);
+  log.push('period refetch: ' + calls.filter((c) => c.startsWith('results')).join(','));
+  await panel.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: OUT + '/promo-results-390.png', fullPage: true });
+  log.push('results overflow px: ' + await overflow(page));
+  await panel.getByRole('tab', { name: 'Promote & sales' }).click();
 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(300);

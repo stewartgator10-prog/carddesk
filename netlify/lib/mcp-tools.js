@@ -13,6 +13,7 @@ import { recordPriceChanges } from './seller-adapter.js';
 import { autoCrop, undoEdit, setPhotoOrder, pushPhotosToEbay, photosOutOfDate } from './snap-photos.js';
 import { validateChanges, checkAgainstListings } from '../functions/seller-reprice.js';
 import { promoteListings, unpromoteListings, startSale, endSale, listSales } from './ebay-promotions.js';
+import { findWatched, sendWatcherOffers, promotionResults, ebayPromotionReport } from './ebay-offers.js';
 
 export const MAX_CHECK_PER_CALL = 6;     // each check uploads photos + calls eBay; keeps a call well under the time limit
 export const MAX_PUBLISH_PER_CALL = 10;
@@ -426,6 +427,26 @@ export async function endSaleTool({ db, userId, getToken, deps = {} }, { sale_id
 export async function listSalesTool({ db, userId }) {
   const sales = await listSales({ db, userId });
   return { count: sales.length, sales: sales.map(({ item_ids, ...s }) => ({ ...s, sale_id: s.id, item_ids })) };
+}
+
+// ---------- offers to watchers, and promotion results ----------
+export async function findWatchedTool({ db, userId, getToken, deps = {} }) {
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try { return await findWatched(lib); } catch (e) { return promoErr(e); }
+}
+
+export async function sendWatcherOffersTool({ db, userId, getToken, deps = {} }, { offers, message, user_confirmed }) {
+  if (user_confirmed !== true) throw toolError('This sends offers to real eBay buyers who are watching these listings (or have them in their cart). Each offer lasts 2 days and the listing price stays the same. Tell the user each listing with its offer (% off or price) and any message, get a clear yes, then call again with user_confirmed=true.');
+  const list = (offers || []).map((o) => ({ itemId: String(o.item_id), pct: o.percent_off, price: o.price }));
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try { return await sendWatcherOffers(lib, { offers: list, message }); } catch (e) { return promoErr(e); }
+}
+
+export async function promotionResultsTool({ db, userId, getToken, deps = {} }, { days = 30 } = {}) {
+  const results = await promotionResults({ db, userId, days });
+  let ebay = { promotions: [] };
+  try { ebay = await ebayPromotionReport({ token: await getToken(), fetchImpl: deps.fetchImpl || fetch }); } catch (e) { ebay = { promotions: [], note: e.message }; }
+  return { ...results, ebay_discount_report: ebay };
 }
 
 // A card's photos. Photo numbers are 1-based in eBay order; photo 1 is the main photo.

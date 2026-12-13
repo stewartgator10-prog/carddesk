@@ -5,9 +5,13 @@
 //   POST { action: 'unpromote', itemIds }              Promoted Listings off
 //   POST { action: 'start_sale', itemIds, pct, days, name? }  N% off for 1-45 days (needs an eBay Store)
 //   POST { action: 'end_sale',  saleId }
+//   GET  ?view=watchers                       -> listings with interested buyers, and the last offer sent
+//   POST { action: 'send_offers', offers: [{ itemId, pct | price }], message? }   offers to interested buyers
+//   GET  ?view=results&days=30                -> which sales came from which promotion (+ eBay's discount report)
 // The screen asks the seller before calling any POST; demo mode (no eBay account) never contacts eBay.
 import { getSellerContext } from '../lib/seller-adapter.js';
 import { requireFeature } from '../lib/billing.js';
+import { findWatched, sendWatcherOffers, promotionResults, ebayPromotionReport, offerPct } from '../lib/ebay-offers.js';
 import { promoteListings, unpromoteListings, syncPromoted, startSale, endSale, listSales, adRate, salePct, saleDays } from '../lib/ebay-promotions.js';
 
 export const config = { path: '/api/ebay-promotions' };
@@ -26,6 +30,14 @@ export default async (req) => {
     const lib = { db: ctx.admin, userId: ctx.userId, token: ctx.token };
 
     if (req.method === 'GET') {
+      const view = new URL(req.url).searchParams.get('view');
+      if (view === 'watchers') return json(ctx.connected ? { demo: false, ...await findWatched(lib) } : { demo: true, ...DEMO_WATCHERS });
+      if (view === 'results') {
+        if (!ctx.connected) return json({ demo: true, ...DEMO_RESULTS });
+        const days = new URL(req.url).searchParams.get('days') || 30;
+        const [results, ebay] = await Promise.all([promotionResults({ ...lib, days }), ebayPromotionReport(lib).catch((e) => ({ promotions: [], note: e.message }))]);
+        return json({ demo: false, ...results, ebay });
+      }
       if (!ctx.connected) return json({ demo: true, sales: [] });
       const sync = await syncPromoted(lib).catch((e) => ({ synced: false, error: e.ebay?.message || e.message }));
       return json({ demo: false, sales: await listSales(lib), sync });
@@ -42,13 +54,20 @@ export default async (req) => {
       if (body.action === 'unpromote') return json({ demo: true, changed: itemIds.length, results: itemIds.map((id) => ({ item_id: id, ok: true })) });
       if (body.action === 'start_sale') { const pct = salePct(body.pct); saleDays(body.days); return json({ demo: true, started: true, results: itemIds.map((id) => ({ item_id: id, ok: true, pct })) }); }
       if (body.action === 'end_sale') return json({ demo: true, ended: true });
+      if (body.action === 'send_offers') {
+        const offers = Array.isArray(body.offers) ? body.offers : [];
+        if (!offers.length) return json({ error: 'Choose at least one listing.' }, 400);
+        const results = offers.map((o) => { try { if (o.price == null) offerPct(o.pct); return { item_id: String(o.itemId), ok: true, buyers: 2 }; } catch (e) { return { item_id: String(o.itemId), ok: false, error: e.message }; } });
+        return json({ demo: true, sent: results.filter((r) => r.ok).length, buyers: results.filter((r) => r.ok).length * 2, results });
+      }
     }
     switch (body.action) {
       case 'promote': return json(await promoteListings(lib, { itemIds, rate: body.rate }));
       case 'unpromote': return json(await unpromoteListings(lib, { itemIds }));
       case 'start_sale': return json(await startSale(lib, { itemIds, pct: body.pct, days: body.days, name: body.name }));
       case 'end_sale': return json(await endSale(lib, { saleId: body.saleId }));
-      default: return json({ error: 'Unknown action. Use promote, unpromote, start_sale or end_sale.' }, 400);
+      case 'send_offers': return json(await sendWatcherOffers(lib, { offers: body.offers, message: body.message }));
+      default: return json({ error: 'Unknown action. Use promote, unpromote, start_sale, end_sale or send_offers.' }, 400);
     }
   } catch (err) {
     if (err.status && err.status < 500) return json({ error: err.message }, err.status);
@@ -56,4 +75,24 @@ export default async (req) => {
     console.error('ebay-promotions', err);
     return json({ error: 'Promotion failed', detail: err.message }, 500);
   }
+};
+
+// Sample data for demo mode (no eBay account connected).
+const DEMO_WATCHERS = {
+  count: 2,
+  listings: [
+    { item_id: 'DEMO-1002', title: 'Umbreon VMAX Alt Art 215/203 Evolving Skies PSA 10', price: 899, watchers: 21, buy_it_now: true, on_sale: null, last_offer: null },
+    { item_id: 'DEMO-1001', title: 'Charizard VMAX 020/189 Darkness Ablaze Pokemon NM', price: 54.99, watchers: 6, buy_it_now: true, on_sale: null, last_offer: null },
+  ],
+};
+const DEMO_RESULTS = {
+  days: 30, sales: 9, revenue: 412.5, promoted_share: 61, orders_synced_at: null,
+  offers_sent: { listings: 3, buyers: 7 },
+  groups: [
+    { key: 'promo:demo', label: '15% off sale', kind: 'discount', sales: 3, items: 3, revenue: 140, discount: 24.7, ad_fees: 0, avg_sale: 46.67, examples: [] },
+    { key: 'watcher_offers', label: 'Offer to watchers', kind: 'offer', sales: 2, items: 2, revenue: 92, discount: 0, ad_fees: 0, avg_sale: 46, examples: [] },
+    { key: 'ads', label: 'Promoted Listings', kind: 'ads', sales: 1, items: 1, revenue: 20, discount: 0, ad_fees: 1.2, avg_sale: 20, examples: [] },
+    { key: 'none', label: 'No promotion', kind: 'none', sales: 3, items: 3, revenue: 160.5, discount: 0, ad_fees: 0, avg_sale: 53.5, examples: [] },
+  ],
+  ebay: { promotions: [] },
 };

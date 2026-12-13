@@ -40,7 +40,7 @@ const EDIT = { readOnlyHint: false, destructiveHint: false, idempotentHint: true
 
 export function buildServer(ctx) {
   const server = new McpServer({ name: 'carddesk', version: '1.0.0' }, {
-    instructions: 'CardDesk is a trading card seller\'s workspace. Cards are photographed in the CardDesk Snap tab on a phone, identified by AI, then reviewed, approved, checked with eBay and published. Prices are USD. Always show the user what you are about to change on eBay and get a clear yes before publish_cards. The seller also keeps a personal collection (collection_summary, list_collection, update_collection): cards held, valued nightly, with alerts when a card is ready to review for listing; send_collection_to_listing moves them into the Snap queue. Live eBay listings: list_listings, set_best_offer, change_listing_prices, promote_listings, start_sale and end_sale change real listings and need the user\'s explicit yes (user_confirmed=true), like publish_cards. Photos: edit_card_photos straightens and crops a card\'s photos so the card fills them, reorders or removes them, and (with the user\'s yes) sends them to a card already live on eBay.',
+    instructions: 'CardDesk is a trading card seller\'s workspace. Cards are photographed in the CardDesk Snap tab on a phone, identified by AI, then reviewed, approved, checked with eBay and published. Prices are USD. Always show the user what you are about to change on eBay and get a clear yes before publish_cards. The seller also keeps a personal collection (collection_summary, list_collection, update_collection): cards held, valued nightly, with alerts when a card is ready to review for listing; send_collection_to_listing moves them into the Snap queue. Live eBay listings: list_listings, set_best_offer, change_listing_prices, promote_listings, start_sale, end_sale and send_watcher_offers change real listings or reach real buyers and need the user\'s explicit yes (user_confirmed=true), like publish_cards. Photos: edit_card_photos straightens and crops a card\'s photos so the card fills them, reorders or removes them, and (with the user\'s yes) sends them to a card already live on eBay.',
   });
   const run = (name, fn) => async (args) => {
     console.info('mcp tool', name, ctx.userId);
@@ -208,6 +208,30 @@ export function buildServer(ctx) {
     description: 'Sales started from CardDesk that are scheduled, running, or ended in the last week: sale_id, % off, listings, start and end, status.',
     inputSchema: {}, annotations: READ,
   }, run('list_sales', (c) => tools.listSalesTool(c)));
+
+  server.registerTool('find_watched_listings', {
+    title: 'Listings with interested buyers',
+    description: 'Live eBay listings that have interested buyers (watchers or cart adds) who can be sent an offer, most watched first, with price and the last offer CardDesk sent (open offers last 2 days). Use before send_watcher_offers.',
+    inputSchema: {}, annotations: { ...READ, openWorldHint: true },
+  }, run('find_watched_listings', (c) => tools.findWatchedTool(c)));
+
+  server.registerTool('send_watcher_offers', {
+    title: 'Send offers to watchers',
+    description: 'Reaches REAL eBay buyers: sends everyone interested in each listing (watchers, cart adds) an offer at percent_off (whole number 5 to 80) or a set price (at least 5% under the listing price). eBay makes each offer last 2 days, without counter-offers; the listing price does not change. Optional message (up to 2000 characters) goes to the buyers. Before calling: show the user each listing with its offer and the message, get an explicit yes, then pass user_confirmed=true. At most 25 listings per call; listings must come from find_watched_listings.',
+    inputSchema: {
+      offers: z.array(z.object({ item_id: z.string(), percent_off: z.number().int().min(5).max(80).optional(), price: z.number().positive().optional() })).min(1).max(25),
+      message: z.string().max(2000).optional(),
+      user_confirmed: confirmed,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, run('send_watcher_offers', (c, a) => tools.sendWatcherOffersTool(c, a)));
+
+  server.registerTool('promotion_results', {
+    title: 'Which sales came from which promotion',
+    description: 'For the last `days` days (default 30): eBay sales grouped by what drove them (a discount, coupon or sale eBay applied; an offer to watchers sent from CardDesk and accepted while open; Promoted Listings, i.e. an ad fee was charged; or no promotion), with sales, revenue, discount given and ad fees per group. Also eBay\'s own report per discount (sales, orders, sales lift). Based on orders synced in Profit; orders_synced_at says how fresh.',
+    inputSchema: { days: z.number().int().min(1).max(365).optional() },
+    annotations: { ...READ, openWorldHint: true },
+  }, run('promotion_results', (c, a) => tools.promotionResultsTool(c, a)));
 
   server.registerTool('edit_card_photos', {
     title: 'Edit a card\'s listing photos',
