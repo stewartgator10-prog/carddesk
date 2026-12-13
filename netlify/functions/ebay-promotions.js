@@ -7,10 +7,14 @@
 //   POST { action: 'end_sale',  saleId }
 //   GET  ?view=watchers                       -> listings with interested buyers, and the last offer sent
 //   POST { action: 'send_offers', offers: [{ itemId, pct | price }], message? }   offers to interested buyers
+//   GET  ?view=promotions                     -> every promotion on the account (CardDesk or Seller Hub)
+//   POST { action: 'create_promotion', spec, preview? }   the builder; preview checks and summarizes only
+//   POST { action: 'change_promotion', id, type, do: pause|resume|end|delete }
 //   GET  ?view=results&days=30                -> which sales came from which promotion (+ eBay's discount report)
 // The screen asks the seller before calling any POST; demo mode (no eBay account) never contacts eBay.
 import { getSellerContext } from '../lib/seller-adapter.js';
 import { requireFeature } from '../lib/billing.js';
+import { buildPromotion, createPromotion, listPromotions, changePromotion, resolveTarget } from '../lib/ebay-discounts.js';
 import { findWatched, sendWatcherOffers, promotionResults, ebayPromotionReport, offerPct } from '../lib/ebay-offers.js';
 import { promoteListings, unpromoteListings, syncPromoted, startSale, endSale, listSales, adRate, salePct, saleDays } from '../lib/ebay-promotions.js';
 
@@ -32,6 +36,7 @@ export default async (req) => {
     if (req.method === 'GET') {
       const view = new URL(req.url).searchParams.get('view');
       if (view === 'watchers') return json(ctx.connected ? { demo: false, ...await findWatched(lib) } : { demo: true, ...DEMO_WATCHERS });
+      if (view === 'promotions') return json(ctx.connected ? { demo: false, promotions: await listPromotions(lib) } : { demo: true, promotions: [] });
       if (view === 'results') {
         if (!ctx.connected) return json({ demo: true, ...DEMO_RESULTS });
         const days = new URL(req.url).searchParams.get('days') || 30;
@@ -48,7 +53,15 @@ export default async (req) => {
       if (!itemIds.length) return json({ error: 'Choose at least one listing.' }, 400);
       if (itemIds.length > MAX_ITEMS) return json({ error: `Up to ${MAX_ITEMS} listings at a time.` }, 400);
     }
+    if (body.action === 'create_promotion' && (body.preview || !ctx.connected)) {
+      // Check everything and summarize; nothing goes to eBay.
+      const r = ctx.connected ? await resolveTarget(ctx.admin, ctx.userId, body.spec?.target) : { target: body.spec?.target || {}, image: 'https://i.ebayimg.com/demo/s-l500.jpg', refused: [] };
+      const built = buildPromotion({ ...body.spec, target: r.target }, { image: r.image });
+      if (body.preview) return json({ preview: true, demo: !ctx.connected, summary: built.summary, refused: r.refused });
+      return json({ demo: true, created: true, id: 'DEMO', summary: built.summary });
+    }
     if (!ctx.connected) {
+      if (body.action === 'change_promotion') return json({ demo: true, ok: true });
       // Check the numbers the same way, then pretend.
       if (body.action === 'promote') { const rate = adRate(body.rate); return json({ demo: true, changed: itemIds.length, rate, results: itemIds.map((id) => ({ item_id: id, ok: true, rate })) }); }
       if (body.action === 'unpromote') return json({ demo: true, changed: itemIds.length, results: itemIds.map((id) => ({ item_id: id, ok: true })) });
@@ -66,8 +79,10 @@ export default async (req) => {
       case 'unpromote': return json(await unpromoteListings(lib, { itemIds }));
       case 'start_sale': return json(await startSale(lib, { itemIds, pct: body.pct, days: body.days, name: body.name }));
       case 'end_sale': return json(await endSale(lib, { saleId: body.saleId }));
+      case 'create_promotion': return json(await createPromotion(lib, body.spec || {}));
+      case 'change_promotion': return json(await changePromotion(lib, { id: body.id, type: body.type, action: body.do }));
       case 'send_offers': return json(await sendWatcherOffers(lib, { offers: body.offers, message: body.message }));
-      default: return json({ error: 'Unknown action. Use promote, unpromote, start_sale, end_sale or send_offers.' }, 400);
+      default: return json({ error: 'Unknown action. Use promote, unpromote, start_sale, end_sale, send_offers, create_promotion or change_promotion.' }, 400);
     }
   } catch (err) {
     if (err.status && err.status < 500) return json({ error: err.message }, err.status);

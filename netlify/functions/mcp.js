@@ -40,7 +40,7 @@ const EDIT = { readOnlyHint: false, destructiveHint: false, idempotentHint: true
 
 export function buildServer(ctx) {
   const server = new McpServer({ name: 'carddesk', version: '1.0.0' }, {
-    instructions: 'CardDesk is a trading card seller\'s workspace. Cards are photographed in the CardDesk Snap tab on a phone, identified by AI, then reviewed, approved, checked with eBay and published. Prices are USD. Always show the user what you are about to change on eBay and get a clear yes before publish_cards. The seller also keeps a personal collection (collection_summary, list_collection, update_collection): cards held, valued nightly, with alerts when a card is ready to review for listing; send_collection_to_listing moves them into the Snap queue. Live eBay listings: list_listings, set_best_offer, change_listing_prices, promote_listings, start_sale, end_sale and send_watcher_offers change real listings or reach real buyers and need the user\'s explicit yes (user_confirmed=true), like publish_cards. Photos: edit_card_photos straightens and crops a card\'s photos so the card fills them, reorders or removes them, and (with the user\'s yes) sends them to a card already live on eBay.',
+    instructions: 'CardDesk is a trading card seller\'s workspace. Cards are photographed in the CardDesk Snap tab on a phone, identified by AI, then reviewed, approved, checked with eBay and published. Prices are USD. Always show the user what you are about to change on eBay and get a clear yes before publish_cards. The seller also keeps a personal collection (collection_summary, list_collection, update_collection): cards held, valued nightly, with alerts when a card is ready to review for listing; send_collection_to_listing moves them into the Snap queue. Live eBay listings: list_listings, set_best_offer, change_listing_prices, promote_listings, start_sale, end_sale, create_promotion, change_promotion and send_watcher_offers change real listings or reach real buyers and need the user\'s explicit yes (user_confirmed=true), like publish_cards. Photos: edit_card_photos straightens and crops a card\'s photos so the card fills them, reorders or removes them, and (with the user\'s yes) sends them to a card already live on eBay.',
   });
   const run = (name, fn) => async (args) => {
     console.info('mcp tool', name, ctx.userId);
@@ -232,6 +232,43 @@ export function buildServer(ctx) {
     inputSchema: { days: z.number().int().min(1).max(365).optional() },
     annotations: { ...READ, openWorldHint: true },
   }, run('promotion_results', (c, a) => tools.promotionResultsTool(c, a)));
+
+  server.registerTool('create_promotion', {
+    title: 'Create an eBay promotion',
+    description: 'Creates a LIVE eBay promotion. kind: "order" (percent_off or amount_off the order, when they spend min_spend or buy min_items), "bogo" (buy N, get M at percent_off; 100 = free), "volume" (tiers: [{items:2,percent_off:5},{items:3,percent_off:10},{items:4,percent_off:15}], 4 = 4+), "coupon" (code 8-15 letters/numbers, public=true shows it on listings, false = private code the seller shares; percent_off or amount_off, optional min_spend/min_items, max_discount, budget (total $, default 500, min 100), uses_per_buyer), "sale" (percent_off or amount_off the price; chosen listings or a category, 1 to 45 days). '
+      + 'eBay only accepts some amounts: min_spend 5, 10, 15, 20, 25, 30 … 50, 59, 75, 99, 100, 150, 200 …; amount_off 5-10, 15, 20, 25 …; percent_off whole 5 to 80. '
+      + 'target: "all" (optionally exclude_item_ids, up to 100, and/or leave_out_over a price), "listings" (item_ids from list_listings, up to 2000), or "category" (category "ccg" = trading card games, "sports" = sports cards; optional min_price/max_price; new listings join automatically). '
+      + 'Dates: ends_at required (ISO), starts_at optional (default now). Most promotion types need an eBay Store. Call first WITHOUT user_confirmed to get a plain summary (nothing is created); show it to the user, get an explicit yes, then call again with the same arguments and user_confirmed=true.',
+    inputSchema: {
+      kind: z.enum(['order', 'bogo', 'volume', 'coupon', 'sale']),
+      percent_off: z.number().int().min(5).max(100).optional(), amount_off: z.number().positive().optional(),
+      min_spend: z.number().positive().optional(), min_items: z.number().int().min(1).max(100).optional(),
+      buy: z.number().int().min(1).max(20).optional(), get: z.number().int().min(1).max(10).optional(),
+      tiers: z.array(z.object({ items: z.number().int().min(2).max(4), percent_off: z.number().int().min(5).max(80) })).max(3).optional(),
+      code: z.string().max(15).optional(), public: z.boolean().optional(), budget: z.number().int().min(100).optional(),
+      max_discount: z.number().int().min(1).max(1000).optional(), uses_per_buyer: z.number().int().min(1).max(10).optional(),
+      target: z.enum(['all', 'listings', 'category']).optional(), item_ids: z.array(z.string()).max(2000).optional(),
+      category: z.enum(['ccg', 'sports']).optional(), min_price: z.number().min(0).optional(), max_price: z.number().positive().optional(),
+      exclude_item_ids: z.array(z.string()).max(100).optional(), leave_out_over: z.number().positive().optional(),
+      starts_at: z.string().optional(), ends_at: z.string(), name: z.string().max(90).optional(), tagline: z.string().max(50).optional(),
+      user_confirmed: z.boolean().optional().describe('true only after the user approved the summary'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, run('create_promotion', (c, a) => tools.createPromotionTool(c, a)));
+
+  server.registerTool('list_promotions', {
+    title: 'List eBay promotions',
+    description: 'Every promotion on the seller\'s eBay account (made in CardDesk or in Seller Hub): id, name, type, status (SCHEDULED, RUNNING, PAUSED, ENDED, DRAFT), dates, coupon code, and a plain summary for ones made in CardDesk. Optional status filter.',
+    inputSchema: { status: z.enum(['DRAFT', 'SCHEDULED', 'RUNNING', 'PAUSED', 'ENDED']).optional() },
+    annotations: { ...READ, openWorldHint: true },
+  }, run('list_promotions', (c, a) => tools.listPromotionsTool(c, a)));
+
+  server.registerTool('change_promotion', {
+    title: 'Pause, resume, end or delete a promotion',
+    description: 'Changes a LIVE eBay promotion from list_promotions (pass its id and type). pause/resume: not for sales. end: a running one ends in about 5 minutes (a sale at least 24 hours after it started); one that hasn\'t started is cancelled. delete: only for ones that aren\'t running. Get the user\'s explicit yes, then pass user_confirmed=true.',
+    inputSchema: { promotion_id: z.string(), type: z.enum(['ORDER_DISCOUNT', 'VOLUME_DISCOUNT', 'CODED_COUPON', 'MARKDOWN_SALE']), action: z.enum(['pause', 'resume', 'end', 'delete']), user_confirmed: confirmed },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  }, run('change_promotion', (c, a) => tools.changePromotionTool(c, a)));
 
   server.registerTool('edit_card_photos', {
     title: 'Edit a card\'s listing photos',

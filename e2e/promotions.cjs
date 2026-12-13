@@ -14,6 +14,10 @@ const listings = [
   L('103', 'Pikachu ex 132/106 Surging Sparks NM', 260),
 ];
 let sales = [];
+let promos = [
+  { id: 'P1', name: 'Spend $50 holiday', type: 'ORDER_DISCOUNT', type_label: 'Order discount', status: 'RUNNING', starts_at: '2026-12-10T00:00:00Z', ends_at: '2026-12-30T00:00:00Z', coupon_code: null, made_in_carddesk: true, summary: 'Order discount: 10% off the order when they spend $50+. On all your listings.' },
+  { id: 'C2', name: 'Seller Hub coupon', type: 'CODED_COUPON', type_label: 'Coupon', status: 'SCHEDULED', starts_at: '2026-12-20T00:00:00Z', ends_at: '2026-12-31T00:00:00Z', coupon_code: 'HUBSAVE15', made_in_carddesk: false, summary: null, tagline: '15% off $25+' },
+];
 const log = [], errors = [], calls = [];
 const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 
@@ -30,6 +34,7 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
   await page.route(/\/api\/ebay-promotions(\?.*)?$/, (route) => {
     const req = route.request();
     const view = new URL(req.url()).searchParams.get('view');
+    if (req.method() === 'GET' && view === 'promotions') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ demo: false, promotions: promos }) });
     if (req.method() === 'GET' && view === 'watchers') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ demo: false, count: 3, listings: [
       { item_id: '103', title: 'Pikachu ex 132/106 Surging Sparks NM', price: 260, watchers: 14, buy_it_now: true, on_sale: null, last_offer: null },
       { item_id: '101', title: 'Charizard ex 199/165 Pokemon 151 SIR NM', price: 120, watchers: 5, buy_it_now: true, on_sale: null, last_offer: { pct: 10, price: 108, buyers: 3, sent_at: new Date(Date.now() - 5 * 3600000).toISOString(), open: true } },
@@ -52,6 +57,14 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
       sales = [s];
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ started: true, sale: { id: 'P1', pct: b.pct, starts_at: s.starts_at, ends_at: s.ends_at }, results: ok }) });
     }
+    if (b.action === 'create_promotion') {
+      const sp = b.spec; calls.push(`create_promotion${b.preview ? '(preview)' : ''} ${sp.kind} ${JSON.stringify(sp.off)} ${JSON.stringify(sp.min)} target=${sp.target.type}${sp.target.excludeOver ? ' over' + sp.target.excludeOver : ''}${sp.code ? ' code=' + sp.code + (sp.public ? ' public' : ' private') : ''}`);
+      const summary = sp.kind === 'coupon' ? `Coupon: code ${sp.code}: 15% off when they spend $25+; private (you share the code); stops after $500 in discounts. On all your listings.` : 'Order discount: 10% off the order when they spend $50+. On all your listings except 12 listings. Runs 15 Dec 2026 12:00 to 22 Dec 2026 12:00 UTC.';
+      if (b.preview) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ preview: true, summary, refused: [] }) });
+      promos = [{ id: 'N' + promos.length, name: 'New', type: sp.kind === 'coupon' ? 'CODED_COUPON' : 'ORDER_DISCOUNT', type_label: 'x', status: 'SCHEDULED', starts_at: sp.startsAt, ends_at: sp.endsAt, coupon_code: sp.code || null, made_in_carddesk: true, summary }, ...promos];
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ created: true, id: 'N1', summary }) });
+    }
+    if (b.action === 'change_promotion') { calls.push(`change_promotion ${b.id} ${b.do}`); promos = promos.map((p) => (p.id === b.id ? { ...p, status: b.do === 'pause' ? 'PAUSED' : p.status } : p)); return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) }); }
     if (b.action === 'send_offers') { calls.push('send_offers ' + b.offers.map((o) => o.itemId + (o.pct ? '@' + o.pct + '%' : '=$' + o.price)).join(',') + ' msg:' + !!b.message); return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sent: b.offers.length, buyers: 4, results: b.offers.map((o) => ({ item_id: o.itemId, ok: true, buyers: 2 })) }) }); }
     if (b.action === 'end_sale') { sales = []; return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ended: true, ends_at: new Date().toISOString() }) }); }
     return route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"?"}' });
@@ -109,6 +122,41 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
   await page.getByRole('alertdialog').getByRole('button', { name: 'End sale' }).click();
   await page.getByText(/Sale cancelled/).waitFor();
   log.push('end: ' + calls[calls.length - 1] + ' | badges ' + await page.getByText(/^Sale 20%/).count());
+
+  // ---- Discounts & coupons (builder) ----
+  await panel.getByRole('tab', { name: 'Discounts & coupons' }).click();
+  const plist = panel.getByRole('list', { name: 'Your promotions' });
+  await plist.getByText('Seller Hub coupon').waitFor();
+  log.push('promotions: ' + (await plist.getByRole('listitem').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').slice(0, 110)).join(' || '));
+  await plist.getByRole('listitem').filter({ hasText: 'Spend $50 holiday' }).getByRole('button', { name: 'Pause' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Pause' }).click();
+  await page.getByText(/^Paused: Spend \$50 holiday/).waitFor();
+  log.push('pause: ' + calls[calls.length - 1] + ' | resume button ' + await plist.getByRole('button', { name: 'Resume' }).count());
+  await panel.getByRole('button', { name: 'New promotion' }).click();
+  const form = panel.getByRole('form', { name: 'New promotion' });
+  await form.getByLabel('Leave out cards over $').fill('20');
+  await page.screenshot({ path: OUT + '/promo-builder-390.png', fullPage: true });
+  log.push('builder overflow px: ' + await overflow(page));
+  await form.getByRole('button', { name: 'Review and create' }).click();
+  dlg = page.getByRole('alertdialog');
+  log.push('builder asks: ' + (await dlg.innerText()).replace(/\s+/g, ' ').slice(0, 260));
+  log.push('created before yes: ' + calls.filter((c) => /^create_promotion (order|coupon)/.test(c)).length);
+  await page.screenshot({ path: OUT + '/promo-builder-confirm.png' });
+  await dlg.getByRole('button', { name: 'Create promotion' }).click();
+  await page.getByText(/^Promotion created/).waitFor();
+  log.push('create: ' + calls.filter((c) => c.startsWith('create_promotion')).join(' >> '));
+  // A private coupon
+  await panel.getByRole('button', { name: 'New promotion' }).click();
+  await form.getByText('Coupon', { exact: true }).click();
+  await form.getByLabel('Coupon code').fill('jaxsave15');
+  await form.getByLabel('Show the code on my listings').uncheck();
+  await form.getByLabel('Percent').fill('15');
+  await form.getByLabel('Amount').selectOption('25');
+  await form.getByRole('button', { name: 'Review and create' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Create promotion' }).click();
+  await page.getByText(/^Promotion created/).waitFor();
+  log.push('coupon: ' + calls[calls.length - 1]);
+  log.push('list now: ' + await plist.getByRole('listitem').count());
 
   // ---- Offers to watchers ----
   await panel.getByRole('tab', { name: 'Offers to watchers' }).click();
