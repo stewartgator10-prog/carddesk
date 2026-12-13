@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Loader, X, Star, ChevronLeft, ChevronRight, Crop, Wand2, Undo2, Trash2 } from 'lucide-react';
+import { Camera, Loader, X, Star, ChevronLeft, ChevronRight, Crop, Wand2, Undo2, Trash2, RotateCcw, RotateCw } from 'lucide-react';
 import { supabase } from './lib/supabase.js';
+import { toView, toPhoto, mapCorners, uprightRotation, turnView, viewSize } from '../netlify/lib/photo-orient.js';
 
 // A listing's photos: all of them in eBay order (main first). Tap one to choose what to do with it.
 export function PhotoStrip({ it, paths, urls, max, busy, locked, onAdd, onOrder, onAuto, onAutoAll, onEdit, onUndo }) {
@@ -65,11 +66,18 @@ const clamp = (v) => Math.max(0, Math.min(1, v));
 // Drag the four handles onto the card's corners (or use arrow keys). Apply straightens the card and
 // crops it to card shape so it fills the photo, with a thin strip of the real background around it. The card
 // itself is never retouched, and the original photo is kept.
+// The photo is shown turned so the card stands upright (from the corners the AI found, or the seller's
+// turn buttons); the dots live in that turned view and go back to photo coordinates on Apply.
 export function PhotoEditor({ it, path, onApply, onAuto, onClose }) {
   const edit = (it.photo_edits || {})[path];
   const source = edit?.original || path;
   const [url, setUrl] = useState(null);
-  const [c, setC] = useState(() => edit?.corners || (path === it.photo_path && !edit && it.extraction?.card_corners) || DEFAULT);
+  const known = edit?.corners || (path === it.photo_path && !edit && it.extraction?.card_corners) || null;
+  const [c, setC] = useState(known || DEFAULT);          // in the turned view once the photo has loaded
+  const [rot, setRot] = useState(null);                  // degrees clockwise; null until the photo's size is known
+  const [nat, setNat] = useState(null);                  // the photo's own size
+  const [fit, setFit] = useState({ w: 520, h: 420 });    // room for it on screen
+  const well = useRef(null);
   const [active, setActive] = useState('tl');
   const [busy, setBusy] = useState(null);
   const [err, setErr] = useState(null);
@@ -84,6 +92,20 @@ export function PhotoEditor({ it, path, onApply, onAuto, onClose }) {
     });
     return () => { live = false; };
   }, [source]);
+  useEffect(() => {
+    const measure = () => setFit({ w: Math.max(160, (well.current?.clientWidth || 520) - 16), h: Math.max(200, Math.round(window.innerHeight * 0.58)) });
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+  const loaded = (e) => {
+    const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+    if (rot != null) return;
+    const r = known ? uprightRotation(known, w, h) : 0;
+    setNat({ w, h }); setRot(r);
+    if (known) setC(mapCorners(known, (p) => toView(p, r)));
+  };
+  const turn = (by) => { const t = turnView(c, rot || 0, by); setRot(t.r); setC(t.corners); };
   useEffect(() => {
     const k = (e) => { if (e.key === 'Escape' && !busy) onClose(); };
     window.addEventListener('keydown', k);
@@ -106,6 +128,10 @@ export function PhotoEditor({ it, path, onApply, onAuto, onClose }) {
     try { await fn(); onClose(); } catch (e) { setErr(e.message); setBusy(null); }
   }
   const pts = ['tl', 'tr', 'br', 'bl'].map((k) => `${c[k].x},${c[k].y}`).join(' ');
+  const r = rot || 0;
+  const vs = nat ? viewSize(nat.w, nat.h, r) : null;
+  const scale = vs ? Math.min(fit.w / vs.width, fit.h / vs.height, 1.5) : 1;
+  const photoCorners = () => mapCorners(c, (p) => toPhoto(p, r));
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'var(--scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 300, padding: 12 }}
@@ -116,12 +142,16 @@ export function PhotoEditor({ it, path, onApply, onAuto, onClose }) {
           <button className="btn-icon" aria-label="Close" disabled={!!busy} onClick={onClose}><X size={16} /></button>
         </div>
         <div className="ink-dim" style={{ fontSize: '0.8rem', lineHeight: 1.45 }}>
-          Drag the four dots onto the card's corners{it.extraction?.graded ? ' (the slab\'s outer corners)' : ''}. For a rounded corner, put the dot where the two edges would meet. The card is straightened to fill the photo, with a thin strip of your background kept around it. The card itself isn't retouched, and your original photo is kept.
+          The photo is turned so the card stands upright; use Turn left or Turn right if it isn't. Drag the four dots onto the card's corners{it.extraction?.graded ? ' (the slab\'s outer corners)' : ''}. For a rounded corner, put the dot where the two edges would meet. The card is straightened to fill the photo, with a thin strip of your background kept around it. The card itself isn't retouched, and your original photo is kept.
         </div>
-        <div style={{ textAlign: 'center', background: 'var(--well)', borderRadius: 8, padding: 8 }}>
+        <div ref={well} style={{ textAlign: 'center', background: 'var(--well)', borderRadius: 8, padding: 8 }}>
           {url ? (
-            <div ref={box} style={{ position: 'relative', display: 'inline-block', touchAction: 'none', userSelect: 'none' }}>
-              <img src={url} alt="Original photo" draggable={false} style={{ display: 'block', maxWidth: '100%', maxHeight: '58vh' }} />
+            <div ref={box} style={{ position: 'relative', display: 'inline-block', touchAction: 'none', userSelect: 'none', verticalAlign: 'top',
+              ...(vs ? { width: Math.round(vs.width * scale), height: Math.round(vs.height * scale) } : {}) }}>
+              <img src={url} alt="Original photo" draggable={false} onLoad={loaded}
+                style={vs ? { position: 'absolute', left: '50%', top: '50%', width: Math.round(nat.w * scale), height: Math.round(nat.h * scale), maxWidth: 'none',
+                  transform: `translate(-50%, -50%) rotate(${r}deg)` } : { display: 'block', maxWidth: '100%', maxHeight: '58vh', visibility: 'hidden' }} />
+              {rot != null && <>
               <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
                 <path d={`M0,0H1V1H0Z M${pts.split(' ').join(' L')}Z`} fill="rgba(20,30,25,0.55)" fillRule="evenodd" />
                 <polygon points={pts} fill="none" stroke="#fff" strokeWidth="0.004" vectorEffect="non-scaling-stroke" style={{ strokeWidth: 2 }} />
@@ -131,8 +161,14 @@ export function PhotoEditor({ it, path, onApply, onAuto, onClose }) {
                   style={{ position: 'absolute', left: `${c[k].x * 100}%`, top: `${c[k].y * 100}%`, width: 28, height: 28, margin: '-14px 0 0 -14px', borderRadius: '50%', padding: 0, cursor: 'grab', touchAction: 'none',
                     border: '3px solid #fff', background: active === k ? 'var(--accent)' : 'var(--leaf)', boxShadow: '0 1px 4px rgba(0,0,0,0.5)' }} />
               ))}
+              </>}
             </div>
           ) : err ? null : <Loader size={18} className="spin ink-faint" />}
+        </div>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className="ink-dim" style={{ fontSize: '0.75rem' }}>Card not upright?</span>
+          <button className="btn-ghost" disabled={!!busy || rot == null} onClick={() => turn(-90)} aria-label="Turn the photo left" style={{ padding: '5px 10px', display: 'inline-flex', gap: 4, alignItems: 'center', fontSize: '0.75rem' }}><RotateCcw size={13} /> Turn left</button>
+          <button className="btn-ghost" disabled={!!busy || rot == null} onClick={() => turn(90)} aria-label="Turn the photo right" style={{ padding: '5px 10px', display: 'inline-flex', gap: 4, alignItems: 'center', fontSize: '0.75rem' }}><RotateCw size={13} /> Turn right</button>
         </div>
         <div className="ink-faint" style={{ fontSize: '0.7rem' }}>Tip: tap a dot, then use the arrow keys to nudge it (hold Shift for bigger steps).</div>
         {err && <div className="accent-red" style={{ fontSize: '0.8rem' }}>{err}</div>}
@@ -140,7 +176,7 @@ export function PhotoEditor({ it, path, onApply, onAuto, onClose }) {
           <button className="btn-ghost" disabled={!!busy || !url} onClick={() => run('Finding the card…', () => onAuto(path))} style={{ padding: '9px 14px', display: 'inline-flex', gap: 6, alignItems: 'center', marginRight: 'auto' }}
             title="The AI finds the card's corners (about a cent)">{busy === 'Finding the card…' ? <Loader size={13} className="spin" /> : <Wand2 size={13} />} Auto-fix with AI</button>
           <button className="btn-ghost" disabled={!!busy} onClick={onClose} style={{ padding: '9px 14px' }}>Cancel</button>
-          <button className="btn-primary" disabled={!!busy || !url} onClick={() => run('Straightening…', () => onApply(path, c))} style={{ padding: '9px 16px', display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+          <button className="btn-primary" disabled={!!busy || !url || rot == null} onClick={() => run('Straightening…', () => onApply(path, photoCorners()))} style={{ padding: '9px 16px', display: 'inline-flex', gap: 6, alignItems: 'center' }}>
             {busy === 'Straightening…' ? <Loader size={13} className="spin" /> : <Crop size={13} />} Apply
           </button>
         </div>

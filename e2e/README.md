@@ -8,6 +8,7 @@ bash e2e/build.sh
 mkdir -p e2e/.shots
 node e2e/tyche-site.cjs e2e/.dist-tyche e2e/.dist e2e/.shots        # homepage, plans, checkout intent, founder site unchanged
 node e2e/photo-editor.cjs e2e/.dist e2e/.shots e2e/fixtures/card-photo.jpg
+node e2e/photo-orient.cjs e2e/.dist e2e/.shots e2e/fixtures/card-photo-sideways.jpg   # sideways photo opens upright; turn buttons; Apply sends photo coordinates
 node e2e/listing-import.cjs e2e/.dist e2e/.shots e2e/fixtures/card-photo.jpg
 node e2e/model-trial.cjs e2e/.dist e2e/.shots
 node e2e/cross-listing.cjs e2e/.dist e2e/.dist-tyche e2e/.shots e2e/fixtures/card-photo.jpg   # Whatnot connect, chips, sale notes, List on Whatnot, Pro message
