@@ -163,3 +163,15 @@ test('connector tools: nothing changes without a yes; a policy name picks its li
   assert.deepEqual(r.results.map((x) => x.item_id), ['1']);
   await assert.rejects(applyShippingRulesTool(ctx, { shipping_policy: 'nothing like it', user_confirmed: true }), /No live listings/);
 });
+
+test('an eBay refusal comes back with eBay\'s reason and code, and is logged without the token', async () => {
+  const logged = [];
+  const orig = console.error; console.error = (...a) => logged.push(a.join(' '));
+  try {
+    const fetchImpl = async (url, init) => new Response(`<?xml version="1.0"?><SetShippingDiscountProfilesResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>Bad rule</ShortMessage><LongMessage>The promotional shipping rule is not valid.</LongMessage><ErrorCode>21916500</ErrorCode><SeverityCode>Error</SeverityCode></Errors></SetShippingDiscountProfilesResponse>`, { status: 200 });
+    await assert.rejects(saveShippingRule({ token: 'SECRET-TOKEN', fetchImpl }, { kind: 'promo_items', action: 'update', cost: 0, itemCount: 2 }),
+      (e) => e.status === 502 && /eBay refused: The promotional shipping rule is not valid\. \(eBay error 21916500\)/.test(e.message));
+    assert.ok(logged.some((l) => l.includes('21916500') && l.includes('ShippingCostXForItemCountN')));
+    assert.ok(!logged.some((l) => l.includes('SECRET-TOKEN')));
+  } finally { console.error = orig; }
+});

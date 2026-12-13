@@ -14,6 +14,7 @@ const listings = [
   L('103', 'Pikachu ex 132/106 Surging Sparks NM', 260),
 ];
 let sales = [];
+let refuseShip = false;
 let shipRules = { combine_days: 7, flat: [{ id: 'F1', name: 'Extra cards ship free', kind: 'each_extra_ships_for', amount: 0, summary: 'Each extra card ships free' }], calculated: [{ id: 'C1', name: 'One package', kind: 'combine_weight', summary: 'Weighed as one package (buyer pays shipping once)' }], promo: null };
 const envIds = Array.from({ length: 30 }, (_, i) => String(500 + i));
 const shipGroups = [
@@ -77,6 +78,7 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
       const r = b.rule; calls.push(`save_shipping_rule${b.preview ? '(preview)' : ''} ${JSON.stringify(r)}`);
       const summary = r.combineDays !== undefined ? `Buyers have ${r.combineDays} days to combine purchases into one payment.` : r.kind === 'promo_items' ? `Free shipping when the buyer buys ${r.itemCount}+ cards` : 'Shipping rule';
       if (b.preview) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ preview: true, summary }) });
+      if (refuseShip) return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'eBay refused: The promotional shipping rule is not valid. (eBay error 21916500)' }) });
       if (r.kind === 'promo_items') shipRules = { ...shipRules, promo: { kind: 'promo_items', cost: 0, itemCount: r.itemCount, summary } };
       if (r.combineDays !== undefined) shipRules = { ...shipRules, combine_days: r.combineDays };
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ saved: true, summary, rules: shipRules }) });
@@ -215,6 +217,24 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
   await dlg.getByRole('button', { name: 'Save rule' }).click();
   await page.getByText(/^Saved\. Free shipping/).waitFor();
   log.push('promo rule shown: ' + await rulesBox.getByText('Free shipping when the buyer buys 3+ cards').count());
+  // eBay refuses: the reason shows right by the button and stays.
+  refuseShip = true;
+  await rulesBox.getByRole('button', { name: 'Add a rule' }).click();
+  await rulesBox.getByText('Free (or $X) shipping when the buyer buys N+ cards').click();
+  await rulesBox.getByLabel('When they buy (cards)').fill('2');
+  await rulesBox.getByRole('button', { name: 'Save rule' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Save rule' }).click();
+  const shipAlert = rulesBox.getByRole('alert');
+  await shipAlert.waitFor();
+  await page.waitForTimeout(6500);
+  log.push('refusal inline after 6.5s: ' + (await shipAlert.innerText()) + ' | in view: ' + await shipAlert.evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }) + ' | form still open: ' + await rulesBox.getByRole('button', { name: 'Save rule' }).count());
+  await page.screenshot({ path: OUT + '/promo-shipping-refused-390.png' });
+  await rulesBox.getByRole('button', { name: 'Delete promotional rule' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+  await page.waitForTimeout(300);
+  log.push('delete refusal: ' + (await rulesBox.getByRole('alert').innerText()));
+  await rulesBox.getByRole('button', { name: 'Cancel' }).click();
+  refuseShip = false;
   const useBox = panel.getByRole('region', { name: 'Which listings use them' });
   await useBox.getByText('Calculated: US_eBayStandardEnvelope', { exact: false }).click();
   await useBox.getByLabel('Calculated-shipping listings').selectOption('C1');
