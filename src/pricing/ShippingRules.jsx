@@ -37,6 +37,7 @@ export default function ShippingRules({ selected, demo, notify }) {
   const [calc, setCalc] = useState('');
   const [promo, setPromo] = useState('');
   const [last, setLast] = useState(null);
+  const [problem, setProblem] = useState(null);   // eBay's refusal, shown where the seller tapped until the next try
   const set = (k, fn = setF) => (e) => fn((x) => ({ ...x, [k]: e.target.value }));
   const picked = [...selected];
 
@@ -55,7 +56,7 @@ export default function ShippingRules({ selected, demo, notify }) {
   const demoNote = demo ? 'Demo: nothing is sent to eBay.\n\n' : '';
 
   async function save(rule, title, label) {
-    setBusy(title);
+    setBusy(title); setProblem(null);
     try {
       const p = await promoCall({ action: 'save_shipping_rule', rule, preview: true });
       const ok = await askConfirm(`${demoNote}${p.summary}\n\nThis changes your eBay account: every listing that uses this rule follows it.`, { title, confirmLabel: label, danger: rule.action === 'delete' });
@@ -64,7 +65,10 @@ export default function ShippingRules({ selected, demo, notify }) {
       notify(`${demo ? 'Demo: ' : ''}Saved. ${r.summary}`);
       if (r.rules) setData((d) => ({ ...d, rules: r.rules }));
       setAdding(false);
-    } catch (e) { notify(`Shipping rule not saved: ${e.message}`); } finally { setBusy(null); }
+    } catch (e) {
+      setProblem(`${rule.action === 'delete' ? 'Not deleted' : 'Not saved'}: ${e.message}`);
+      notify(`Shipping rule not saved: ${e.message}`);
+    } finally { setBusy(null); }
   }
 
   function addRule() {
@@ -91,7 +95,7 @@ export default function ShippingRules({ selected, demo, notify }) {
       { title: 'Combined shipping', confirmLabel: `Apply to ${plural(target.ids.length, 'listing')}` });
     if (!ok) return;
     setBusy('apply'); setLast(null);
-    let ids = target.ids; let changed = 0; const failed = []; let note = null; let stopped = null;
+    let ids = target.ids; let changed = 0; const failed = []; let note = null; let stopped = null; let error = null;
     try {
       while (ids.length) {
         const r = await promoCall({ action: 'apply_shipping_rules', itemIds: ids, flatRuleId: flat || undefined, calcRuleId: calc || undefined, promo: promo ? promo === 'on' : undefined });
@@ -102,10 +106,10 @@ export default function ShippingRules({ selected, demo, notify }) {
         ids = r.remaining;
         setBusy(`apply:${changed}`);
       }
-    } catch (e) { note = e.message; }
+    } catch (e) { error = e.message; }
     finally { setBusy(null); }
-    setLast({ changed, failed, note, stopped });
-    notify(`${demo ? 'Demo: ' : ''}${plural(changed, 'listing')} changed.${failed.length ? ` ${failed.length} not changed.` : ''}`);
+    setLast({ changed, failed, note, stopped, error });
+    notify(`${demo ? 'Demo: ' : ''}${plural(changed, 'listing')} changed.${failed.length ? ` ${failed.length} not changed.` : ''}${error ? ` ${error}` : ''}`);
     if (!demo) load();
   }
 
@@ -139,6 +143,7 @@ export default function ShippingRules({ selected, demo, notify }) {
                 onClick={() => save({ kind: rules.promo.kind, action: 'delete' }, 'Delete shipping rule', 'Delete')}><Trash2 size={12} /></button>
             </div>
           )}
+          {!adding && problem && <div role="alert" className="accent-red" style={{ fontSize: '0.8rem', padding: '8px 10px', border: '1px solid currentColor', borderRadius: 8, overflowWrap: 'anywhere' }}>{problem}</div>}
           <div style={row}>
             <div style={{ ...field, width: 200 }}><label htmlFor="ship-days">Buyers can combine purchases for</label>
               <select id="ship-days" className="bg-input" value={days} onChange={(e) => setDays(e.target.value)}>
@@ -175,9 +180,10 @@ export default function ShippingRules({ selected, demo, notify }) {
                   <input id="ship-name" className="bg-input" maxLength={50} value={f.name} onChange={set('name')} /></div>}
               </div>
               {k.startsWith('promo_') && rules.promo && <div className="ink-faint" style={{ fontSize: '0.72rem' }}>eBay allows one promotional rule; this replaces "{rules.promo.summary}".</div>}
+              {problem && <div role="alert" className="accent-red" style={{ fontSize: '0.8rem', padding: '8px 10px', border: '1px solid currentColor', borderRadius: 8, overflowWrap: 'anywhere' }}>{problem}</div>}
               <div style={row}>
                 <button className="btn-primary" disabled={!!busy} onClick={addRule} style={{ padding: '10px 14px', display: 'inline-flex', gap: 6, alignItems: 'center' }}>{spin('New') || spin('Replace')} Save rule</button>
-                <button className="btn-ghost" disabled={!!busy} onClick={() => setAdding(false)} style={{ padding: '10px 14px', fontSize: '0.8rem' }}>Cancel</button>
+                <button className="btn-ghost" disabled={!!busy} onClick={() => { setAdding(false); setProblem(null); }} style={{ padding: '10px 14px', fontSize: '0.8rem' }}>Cancel</button>
               </div>
             </div>
           )}
@@ -216,9 +222,10 @@ export default function ShippingRules({ selected, demo, notify }) {
             {spin('apply') || <Truck size={14} />} {busy?.startsWith('apply:') ? `${busy.slice(6)} done…` : `Apply to ${target.short}`}
           </button>
           {last && (
-            <div role="status" style={{ fontSize: '0.8rem', display: 'grid', gap: 4 }}>
+            <div role={last.failed.length || last.error ? 'alert' : 'status'} style={{ fontSize: '0.8rem', display: 'grid', gap: 4, overflowWrap: 'anywhere' }}>
               <span>{plural(last.changed, 'listing')} changed{last.failed.length ? `, ${last.failed.length} not changed` : ''}.</span>
               {last.failed.slice(0, 5).map((x) => <span key={x.item_id} className="ink-dim">{x.item_id}: {x.error}</span>)}
+              {last.error && <span className="accent-red">Stopped: {last.error}</span>}
               {last.note && <span className={last.stopped === 'alarm' ? 'accent-red' : 'ink-dim'}>{last.note}</span>}
             </div>
           )}

@@ -152,12 +152,19 @@ async function trading({ token, fetchImpl = fetch }, callName, inner) {
   });
   const text = await res.text();
   const parsed = parser.parse(text)?.[`${callName}Response`];
-  if (!parsed) throw Object.assign(new Error(`eBay had a problem (${res.status}). Try again in a minute.`), { status: 502 });
+  if (!parsed) {
+    console.error('ebay trading', callName, res.status, text.slice(0, 500));
+    throw Object.assign(new Error(`eBay had a problem (${res.status}). Try again in a minute.`), { status: 502 });
+  }
   if (parsed.Ack === 'Failure') {
     const errs = arr(parsed.Errors).filter((e) => e.SeverityCode !== 'Warning');
+    const codes = [...new Set(errs.map((e) => String(val(e.ErrorCode) ?? '')).filter(Boolean))];
     const msg = [...new Set(errs.map((e) => val(e.LongMessage) || val(e.ShortMessage)))].filter(Boolean).join(' ');
-    const auth = errs.some((e) => ['931', '932', '21916984', '21917053'].includes(String(val(e.ErrorCode))));
-    throw Object.assign(new Error(auth ? 'Reconnect your eBay account in Listings & Prices → eBay account, then try again.' : `eBay refused: ${msg || 'unknown error'}`), { status: auth ? 409 : 502, ebay: { message: msg } });
+    // The request holds no token (that's a header), so it's safe to log for diagnosis.
+    console.error('ebay trading refused', callName, JSON.stringify({ codes, msg, request: inner.slice(0, 1500) }));
+    const auth = codes.some((c) => ['931', '932', '21916984', '21917053'].includes(c));
+    const why = `eBay refused: ${msg || 'no reason given'}${codes.length ? ` (eBay error ${codes.join(', ')})` : ''}`;
+    throw Object.assign(new Error(auth ? 'Reconnect your eBay account in Listings & Prices → eBay account, then try again.' : why), { status: auth ? 409 : 502, ebay: { message: msg, codes } });
   }
   return parsed;
 }
