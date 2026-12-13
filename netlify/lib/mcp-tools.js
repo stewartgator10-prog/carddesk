@@ -14,6 +14,7 @@ import { autoCrop, undoEdit, setPhotoOrder, pushPhotosToEbay, photosOutOfDate } 
 import { validateChanges, checkAgainstListings } from '../functions/seller-reprice.js';
 import { promoteListings, unpromoteListings, startSale, endSale, listSales } from './ebay-promotions.js';
 import { findWatched, sendWatcherOffers, promotionResults, ebayPromotionReport } from './ebay-offers.js';
+import { buildPromotion, createPromotion, listPromotions, changePromotion, resolveTarget } from './ebay-discounts.js';
 
 export const MAX_CHECK_PER_CALL = 6;     // each check uploads photos + calls eBay; keeps a call well under the time limit
 export const MAX_PUBLISH_PER_CALL = 10;
@@ -447,6 +448,48 @@ export async function promotionResultsTool({ db, userId, getToken, deps = {} }, 
   let ebay = { promotions: [] };
   try { ebay = await ebayPromotionReport({ token: await getToken(), fetchImpl: deps.fetchImpl || fetch }); } catch (e) { ebay = { promotions: [], note: e.message }; }
   return { ...results, ebay_discount_report: ebay };
+}
+
+// ---------- promotion builder ----------
+// Flat connector arguments -> the builder's spec.
+export function promotionSpec(a = {}) {
+  const off = a.amount_off != null ? { amount: a.amount_off } : { pct: a.percent_off };
+  const min = a.min_spend != null ? { amount: a.min_spend } : { quantity: a.min_items ?? 1 };
+  const t = a.target || 'all';
+  return {
+    kind: a.kind, name: a.name, tagline: a.tagline, startsAt: a.starts_at, endsAt: a.ends_at, off, min,
+    buy: a.buy, get: a.get, pct: a.percent_off ?? 100,
+    tiers: (a.tiers || []).map((x) => ({ qty: x.items, pct: x.percent_off })),
+    code: a.code, public: a.public !== false, budget: a.budget, maxDiscount: a.max_discount, perBuyer: a.uses_per_buyer,
+    target: {
+      type: t === 'category' ? 'rule' : t, itemIds: a.item_ids, category: a.category || 'ccg', minPrice: a.min_price, maxPrice: a.max_price,
+      exclude: a.exclude_item_ids, excludeOver: a.leave_out_over,
+    },
+  };
+}
+
+export async function createPromotionTool({ db, userId, getToken, deps = {} }, args = {}) {
+  const spec = promotionSpec(args);
+  if (args.user_confirmed !== true) {
+    // Check everything and show the plain summary, without touching eBay.
+    let summary;
+    try { const r = await resolveTarget(db, userId, spec.target); summary = buildPromotion({ ...spec, target: r.target }, { image: r.image }).summary; }
+    catch (e) { throw toolError(e.message); }
+    throw toolError(`Not created yet. This would put a live promotion on eBay:\n${summary}\nShow the user this, get a clear yes, then call again with the same arguments and user_confirmed=true.`);
+  }
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try { return await createPromotion(lib, spec); } catch (e) { return promoErr(e); }
+}
+
+export async function listPromotionsTool({ db, userId, getToken, deps = {} }, { status } = {}) {
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try { const promotions = await listPromotions(lib, { status }); return { count: promotions.length, promotions }; } catch (e) { return promoErr(e); }
+}
+
+export async function changePromotionTool({ db, userId, getToken, deps = {} }, { promotion_id, type, action, user_confirmed }) {
+  if (user_confirmed !== true) throw toolError(`This will ${action} a live eBay promotion. Tell the user which one (name and what it does), get a clear yes, then call again with user_confirmed=true.`);
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try { return await changePromotion(lib, { id: promotion_id, type, action }); } catch (e) { return promoErr(e); }
 }
 
 // A card's photos. Photo numbers are 1-based in eBay order; photo 1 is the main photo.

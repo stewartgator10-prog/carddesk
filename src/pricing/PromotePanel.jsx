@@ -6,6 +6,7 @@ import { askConfirm } from '../lib/dialog.jsx';
 import { promoCall as call } from './promoApi.js';
 import WatcherOffers from './WatcherOffers.jsx';
 import PromoResults from './PromoResults.jsx';
+import PromotionBuilder from './PromotionBuilder.jsx';
 
 const day = (iso) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 const time = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -96,7 +97,7 @@ export default function PromotePanel({ selected, listings, demo, defaultRate, on
 
   const spin = (k) => (busy === k ? <Loader size={14} className="spin" /> : null);
   const open = sales.filter((s) => s.status !== 'ended');
-  const tabs = [['promote', 'Promote & sales'], ['watchers', 'Offers to watchers'], ['results', 'Results']];
+  const tabs = [['promote', 'Promote & sales'], ['builder', 'Discounts & coupons'], ['watchers', 'Offers to watchers'], ['results', 'Results']];
   return (
     <div style={{ display: 'grid', gap: 12, borderTop: '1px solid var(--line-soft)', paddingTop: 12 }} aria-label="Promotions">
       <div role="tablist" aria-label="Promotion tools" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -105,6 +106,7 @@ export default function PromotePanel({ selected, listings, demo, defaultRate, on
             style={{ padding: '6px 12px', fontSize: '0.78rem', fontWeight: 700, ...(view === k ? { background: 'var(--ink)', color: 'var(--paper)', borderColor: 'var(--ink)' } : {}) }}>{label}</button>
         ))}
       </div>
+      {view === 'builder' && <PromotionBuilder selected={selected} demo={demo} notify={notify} />}
       {view === 'watchers' && <WatcherOffers demo={demo} notify={notify} />}
       {view === 'results' && <PromoResults demo={demo} />}
       {view === 'promote' && <>
