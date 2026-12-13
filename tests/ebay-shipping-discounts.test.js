@@ -140,7 +140,16 @@ test('saving a rule sends it and returns the fresh list; groups listings by ship
   const r = await saveShippingRule({ token: 't', fetchImpl: eb.fetchImpl }, { kind: 'promo_items', cost: 0, itemCount: 3 });
   assert.equal(r.summary, 'Free shipping when the buyer buys 3+ cards');
   assert.equal(r.rules.flat.length, 2);
-  assert.match(eb.calls[0].body, /<SetShippingDiscountProfilesRequest.*<ItemCount>3<\/ItemCount>/);
+  const set = eb.calls.find((c) => c.name === 'SetShippingDiscountProfiles').body;
+  // eBay refuses a rule change without CombinedDuration (error 10009): the account's current 14 days goes back unchanged.
+  assert.match(set, /<SetShippingDiscountProfilesRequest.*<CurrencyID>USD<\/CurrencyID><CombinedDuration>Days_14<\/CombinedDuration><ModifyActionCode>Add<\/ModifyActionCode>.*<ItemCount>3<\/ItemCount>/);
+  const del = fakeEbay();
+  await saveShippingRule({ token: 't', fetchImpl: del.fetchImpl }, { kind: 'promo_items', action: 'delete' });
+  assert.match(del.calls.find((c) => c.name === 'SetShippingDiscountProfiles').body, /<CombinedDuration>Days_14<\/CombinedDuration><ModifyActionCode>Delete</);
+  const days = fakeEbay();
+  await saveShippingRule({ token: 't', fetchImpl: days.fetchImpl }, { combineDays: 30 });
+  assert.deepEqual(days.calls.map((c) => c.name), ['SetShippingDiscountProfiles', 'GetShippingDiscountProfiles']);
+  assert.match(days.calls[0].body, /<CombinedDuration>Days_30</);
   const db = fakeDb({ ebay_listings: [listing('1', { price: 2 }), listing('2', { price: 12, ship_discount_id: '221', ship_checked_at: 'x' }), listing('3', { raw: {} })] });
   const g = await shippingGroups({ db, userId: U });
   assert.equal(g[0].name, 'Calculated: US_eBayStandardEnvelope , 3 busine');
@@ -168,7 +177,8 @@ test('an eBay refusal comes back with eBay\'s reason and code, and is logged wit
   const logged = [];
   const orig = console.error; console.error = (...a) => logged.push(a.join(' '));
   try {
-    const fetchImpl = async (url, init) => new Response(`<?xml version="1.0"?><SetShippingDiscountProfilesResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>Bad rule</ShortMessage><LongMessage>The promotional shipping rule is not valid.</LongMessage><ErrorCode>21916500</ErrorCode><SeverityCode>Error</SeverityCode></Errors></SetShippingDiscountProfilesResponse>`, { status: 200 });
+    const rules = fakeEbay().fetchImpl;
+    const fetchImpl = async (url, init) => init.headers['X-EBAY-API-CALL-NAME'] === 'GetShippingDiscountProfiles' ? rules(url, init) : new Response(`<?xml version="1.0"?><SetShippingDiscountProfilesResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><ShortMessage>Bad rule</ShortMessage><LongMessage>The promotional shipping rule is not valid.</LongMessage><ErrorCode>21916500</ErrorCode><SeverityCode>Error</SeverityCode></Errors></SetShippingDiscountProfilesResponse>`, { status: 200 });
     await assert.rejects(saveShippingRule({ token: 'SECRET-TOKEN', fetchImpl }, { kind: 'promo_items', action: 'update', cost: 0, itemCount: 2 }),
       (e) => e.status === 502 && /eBay refused: The promotional shipping rule is not valid\. \(eBay error 21916500\)/.test(e.message));
     assert.ok(logged.some((l) => l.includes('21916500') && l.includes('ShippingCostXForItemCountN')));

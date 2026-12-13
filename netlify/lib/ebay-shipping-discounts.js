@@ -102,18 +102,22 @@ export function parseRules(resp = {}) {
 // ---------- building SetShippingDiscountProfiles ----------
 // spec: { kind, action: add|update|delete, id?, name?, amount?, pct?, ounces?, cost?, orderAmount?, itemCount? }
 // or    { combineDays }
-export function buildRuleXml(spec = {}) {
+// keepDays: the account's current combining window. eBay refuses every rule change that
+// leaves out CombinedDuration (error 10009), so it's sent back unchanged with each one.
+const duration = (d) => (d ? `Days_${d}` : 'Ineligible');
+export function buildRuleXml(spec = {}, { keepDays = 0 } = {}) {
   if (spec.combineDays !== undefined) {
     const d = Number(spec.combineDays);
     if (!COMBINE_DAYS.includes(d)) throw bad(`Days to combine must be one of ${COMBINE_DAYS.join(', ')} (0 = buyers can't combine).`);
-    return { xml: `<CurrencyID>USD</CurrencyID><CombinedDuration>${d ? `Days_${d}` : 'Ineligible'}</CombinedDuration><ModifyActionCode>Update</ModifyActionCode>`,
+    return { xml: `<CurrencyID>USD</CurrencyID><CombinedDuration>${duration(d)}</CombinedDuration><ModifyActionCode>Update</ModifyActionCode>`,
       summary: d ? `Buyers have ${d} days to combine purchases into one payment.` : 'Buyers can\'t combine purchases.' };
   }
   const k = RULE_KINDS[spec.kind];
   if (!k) throw bad(`Choose a rule: ${Object.keys(RULE_KINDS).join(', ')}.`);
   const action = { add: 'Add', update: 'Update', delete: 'Delete' }[spec.action || 'add'];
   if (!action) throw bad('action must be add, update or delete.');
-  const head = `<CurrencyID>USD</CurrencyID><ModifyActionCode>${action}</ModifyActionCode>`;
+  const keep = COMBINE_DAYS.includes(Number(keepDays)) ? Number(keepDays) : 0;
+  const head = `<CurrencyID>USD</CurrencyID><CombinedDuration>${duration(keep)}</CombinedDuration><ModifyActionCode>${action}</ModifyActionCode>`;
 
   if (k.group === 'promo') {
     if (action === 'Delete') return { xml: `${head}<PromotionalShippingDiscountDetails><DiscountName>${k.name}</DiscountName></PromotionalShippingDiscountDetails>`, summary: 'Remove the promotional shipping rule.' };
@@ -174,7 +178,9 @@ export async function getShippingRules(lib) {
 }
 
 export async function saveShippingRule(lib, spec) {
-  const built = buildRuleXml(spec);
+  buildRuleXml(spec);   // check the numbers before calling eBay
+  const keepDays = spec.combineDays !== undefined ? undefined : (await getShippingRules(lib)).combine_days;
+  const built = buildRuleXml(spec, { keepDays });
   await trading(lib, 'SetShippingDiscountProfiles', built.xml);
   return { saved: true, summary: built.summary, rules: await getShippingRules(lib) };
 }
