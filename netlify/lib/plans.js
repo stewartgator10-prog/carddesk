@@ -30,6 +30,7 @@ export const FEATURE_PLAN = {
   collection: 'pro',
   profit: 'pro',
   cross_list: 'pro',   // listing on Whatnot (and later Shopify, TCGplayer)
+  promotions: 'pro',   // Promoted Listings and sales on live listings
   buy_offers: 'elite',
   connector: 'elite',
   import: 'elite',
@@ -42,6 +43,7 @@ export const FEATURE_LABELS = {
   collection: 'Collection tracking',
   profit: 'Profit and sales tracking',
   cross_list: 'Listing on more marketplaces',
+  promotions: 'Promotions and sales on live listings',
   buy_offers: 'Buy offers',
   connector: 'The AI app connector',
   import: 'Importing existing eBay listings',

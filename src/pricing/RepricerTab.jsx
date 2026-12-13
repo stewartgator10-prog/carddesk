@@ -7,6 +7,7 @@ import {
 import { fetchSellerListings, pushPriceChanges, setListingBestOffer } from './sellerApi.js';
 import { askChoice } from '../lib/dialog.jsx';
 import { apiFetch } from '../lib/supabase.js';
+import PromotePanel, { PromoBadges } from './PromotePanel.jsx';
 
 const LINKS_KEY = 'cdp:priceLinks';     // itemId -> { compKey, costBasis }
 const HISTORY_KEY = 'cdp:priceHistory'; // newest first, capped
@@ -135,6 +136,7 @@ export default function RepricerTab({ comps, inventory, settings, onGoToComps, o
       itemId: p.row.listing.itemId, sku: p.row.listing.sku || null, title: p.row.listing.title,
       oldPrice: p.row.listing.price, newPrice: p.price, warnings: p.warnings,
       reason: p.row.stats ? `comp median ${money(p.row.stats.median)} (${p.row.stats.count})` : 'manual',
+      onSale: !!p.row.listing.sale,
     })));
   }
 
@@ -146,7 +148,7 @@ export default function RepricerTab({ comps, inventory, settings, onGoToComps, o
       setLastResults(byId);
       const okIds = new Set(res.results.filter(r => r.ok).map(r => r.itemId));
       // Update local prices for what succeeded and clear those drafts; keep failed drafts for a retry.
-      setState(s => ({ ...s, listings: s.listings.map(l => okIds.has(l.itemId) ? { ...l, price: byId[l.itemId].price } : l) }));
+      setState(s => ({ ...s, listings: s.listings.map(l => okIds.has(l.itemId) ? { ...l, price: byId[l.itemId].price, sale: null } : l) }));
       setDrafts(d => Object.fromEntries(Object.entries(d).filter(([id]) => !okIds.has(id))));
       const at = new Date().toISOString();
       setHistory(h => [
@@ -191,7 +193,7 @@ export default function RepricerTab({ comps, inventory, settings, onGoToComps, o
   }
 
   return (
-    <div style={{ display: 'grid', gap: 16 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 16 }}>
       {state.demo && (
         <div className="bg-card" style={{ padding: '12px 16px', borderColor: 'var(--warn)', display: 'flex', gap: 10, alignItems: 'flex-start', fontSize: '0.8rem' }}>
           <AlertTriangle size={16} className="accent-amber" style={{ flexShrink: 0, marginTop: 2 }} />
@@ -246,7 +248,9 @@ export default function RepricerTab({ comps, inventory, settings, onGoToComps, o
             Fills the New Price column only. Nothing changes on eBay until you review and push.
           </div>
         </div>
-        {notice && <div className="accent-amber" style={{ fontSize: '0.8rem' }}>{notice}</div>}
+        <PromotePanel selected={selected} listings={state.listings} demo={state.demo} defaultRate={Number(settings.snapPromotePct)}
+          onListings={fn => setState(s => ({ ...s, listings: fn(s.listings) }))} notify={alertOnce} onReload={load} />
+        {notice && <div className="accent-amber" role="status" style={{ fontSize: '0.8rem' }}>{notice}</div>}
       </section>
 
       {showHistory && <HistoryPanel history={history} onClear={() => setHistory([])} />}
@@ -345,6 +349,7 @@ function ListingRow({ r, cols, selected, onSelect, draft, onDraft, onSuggest, ch
           <span>{listing.condition}</span>
           {listing.quantity > 1 && <span>qty {listing.quantity}</span>}
           {listing.watchers != null && <span>{listing.watchers} watching</span>}
+          <PromoBadges listing={listing} />
           {age != null && <span>{age}d listed</span>}
           {!editable && <span className="accent-amber">auction, can't reprice</span>}
           <button className="btn-icon" style={{ padding: 0, fontSize: '0.7rem', display: 'inline-flex', gap: 3, alignItems: 'center' }} onClick={onEditLink} title="Set comp search name and cost">
@@ -424,6 +429,7 @@ function ReviewModal({ changes, demo, pushing, onConfirm, onClose }) {
   const up = changes.filter(c => c.newPrice > c.oldPrice).length;
   const totalDelta = changes.reduce((a, c) => a + (c.newPrice - c.oldPrice), 0);
   const flagged = changes.filter(c => c.warnings.length).length;
+  const onSale = changes.filter(c => c.onSale).length;
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'var(--scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }} onClick={onClose}>
       <div className="bg-card-raised" style={{ padding: 24, maxWidth: 720, width: '100%', maxHeight: '85vh', display: 'flex', flexDirection: 'column' }} onClick={e => e.stopPropagation()}>
@@ -438,6 +444,11 @@ function ReviewModal({ changes, demo, pushing, onConfirm, onClose }) {
         {!demo && changes.length - up > 0 && (
           <div className="ink-faint" style={{ fontSize: '0.7rem', marginBottom: 10 }}>
             If a listing's Best Offer auto-decline or auto-accept amount blocks a lower price, CardDesk lowers it by the same % so your offer rules stay the same.
+          </div>
+        )}
+        {!demo && onSale > 0 && (
+          <div className="accent-amber" style={{ fontSize: '0.75rem', marginBottom: 10 }}>
+            {onSale} of these {onSale === 1 ? 'is' : 'are'} on sale. Changing the price takes {onSale === 1 ? 'it' : 'them'} out of the sale on eBay.
           </div>
         )}
         <div className="scrollable" style={{ flex: 1, border: '1px solid var(--line)' }}>

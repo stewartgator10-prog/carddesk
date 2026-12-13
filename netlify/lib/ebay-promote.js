@@ -8,14 +8,14 @@ const MARKETING = 'https://api.ebay.com/sell/marketing/v1';
 
 async function must(p) { const { data, error } = await p; if (error) throw new Error(error.message); return data; }
 
-async function ebayError(res) {
+export async function ebayError(res) {
   const t = await res.text().catch(() => '');
   let msg = '';
   try { const j = JSON.parse(t); msg = (j.errors || []).map((e) => e.longMessage || e.message).filter(Boolean).join('; '); } catch { /* not JSON */ }
   return { status: res.status, message: (msg || t.replace(/\s+/g, ' ').trim()).slice(0, 200) || `HTTP ${res.status}` };
 }
 
-const needsReconnect = (e) => e.status === 401 || e.status === 403 || /scope|insufficient|access denied|not authorized/i.test(e.message);
+export const needsReconnect = (e) => e.status === 401 || e.status === 403 || /scope|insufficient|access denied|not authorized/i.test(e.message);
 export const RECONNECT_FOR_PROMO = 'Promotion needs one more eBay permission: reconnect eBay in Listings & Prices → eBay account, then publish again.';
 
 export const promoRate = (settings = {}) => {
@@ -23,7 +23,7 @@ export const promoRate = (settings = {}) => {
   return Number.isFinite(n) && n > 0 ? Math.min(Math.round(n * 10) / 10, 100) : 0;
 };
 
-async function createCampaign({ token, pct, fetchImpl }) {
+export async function createCampaign({ token, pct, fetchImpl }) {
   const res = await fetchImpl(`${MARKETING}/ad_campaign`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },

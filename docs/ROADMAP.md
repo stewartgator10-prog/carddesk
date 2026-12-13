@@ -30,6 +30,7 @@ Plan: the lowest plan that includes it on Tyche Cards.
 | Catalog prices (TCGplayer via TCGdex/Scryfall/TCGCSV/Lorcast/OPTCG) and eBay median | Free | Live | |
 | Repricer with market and competing listings | Pro | Live | |
 | Best Offer on/off, 90% auto-accept/decline; 2% promotion on new listings | Pro | Live | |
+| Promotions on live listings: Promoted Listings at a chosen ad rate, and sales (5–80% off, 1–45 days), for picked cards or all; Repricer and the AI connector | Pro | Live | Sales need an eBay Store |
 | Scheduled markdowns (e.g. -5% every 14 days unsold) | Pro | Idea | |
 | Price history charts per card | Pro | Idea | |
 
