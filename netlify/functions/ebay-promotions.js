@@ -11,11 +11,15 @@
 //   POST { action: 'create_promotion', spec, preview? }   the builder; preview checks and summarizes only
 //   POST { action: 'change_promotion', id, type, do: pause|resume|end|delete }
 //   GET  ?view=results&days=30                -> which sales came from which promotion (+ eBay's discount report)
+//   GET  ?view=shipping                       -> combined-shipping rules on the account + live listings by shipping policy
+//   POST { action: 'save_shipping_rule', rule, preview? }   add/update/delete a rule, or { combineDays }
+//   POST { action: 'apply_shipping_rules', itemIds, flatRuleId?, calcRuleId?, promo? }   up to 25 listings per call
 // The screen asks the seller before calling any POST; demo mode (no eBay account) never contacts eBay.
 import { getSellerContext } from '../lib/seller-adapter.js';
 import { requireFeature } from '../lib/billing.js';
 import { buildPromotion, createPromotion, listPromotions, changePromotion, resolveTarget } from '../lib/ebay-discounts.js';
 import { findWatched, sendWatcherOffers, promotionResults, ebayPromotionReport, offerPct } from '../lib/ebay-offers.js';
+import { getShippingRules, saveShippingRule, applyShippingRules, shippingGroups, buildRuleXml, MAX_APPLY } from '../lib/ebay-shipping-discounts.js';
 import { promoteListings, unpromoteListings, syncPromoted, startSale, endSale, listSales, adRate, salePct, saleDays } from '../lib/ebay-promotions.js';
 
 export const config = { path: '/api/ebay-promotions' };
@@ -37,6 +41,11 @@ export default async (req) => {
       const view = new URL(req.url).searchParams.get('view');
       if (view === 'watchers') return json(ctx.connected ? { demo: false, ...await findWatched(lib) } : { demo: true, ...DEMO_WATCHERS });
       if (view === 'promotions') return json(ctx.connected ? { demo: false, promotions: await listPromotions(lib) } : { demo: true, promotions: [] });
+      if (view === 'shipping') {
+        if (!ctx.connected) return json({ demo: true, ...DEMO_SHIPPING });
+        const [rules, groups] = await Promise.all([getShippingRules(lib), shippingGroups(lib)]);
+        return json({ demo: false, rules, groups, max_per_call: MAX_APPLY });
+      }
       if (view === 'results') {
         if (!ctx.connected) return json({ demo: true, ...DEMO_RESULTS });
         const days = new URL(req.url).searchParams.get('days') || 30;
@@ -60,6 +69,14 @@ export default async (req) => {
       if (body.preview) return json({ preview: true, demo: !ctx.connected, summary: built.summary, refused: r.refused });
       return json({ demo: true, created: true, id: 'DEMO', summary: built.summary });
     }
+    if (body.action === 'save_shipping_rule' && (body.preview || !ctx.connected)) {
+      const built = buildRuleXml(body.rule || {});
+      return json(body.preview ? { preview: true, demo: !ctx.connected, summary: built.summary } : { demo: true, saved: true, summary: built.summary, rules: DEMO_SHIPPING.rules });
+    }
+    if (body.action === 'apply_shipping_rules') {
+      if (!itemIds.length) return json({ error: 'Choose at least one listing.' }, 400);
+      if (!ctx.connected) return json({ demo: true, changed: Math.min(itemIds.length, MAX_APPLY), remaining: itemIds.slice(MAX_APPLY), results: itemIds.slice(0, MAX_APPLY).map((id) => ({ item_id: id, ok: true })) });
+    }
     if (!ctx.connected) {
       if (body.action === 'change_promotion') return json({ demo: true, ok: true });
       // Check the numbers the same way, then pretend.
@@ -81,8 +98,10 @@ export default async (req) => {
       case 'end_sale': return json(await endSale(lib, { saleId: body.saleId }));
       case 'create_promotion': return json(await createPromotion(lib, body.spec || {}));
       case 'change_promotion': return json(await changePromotion(lib, { id: body.id, type: body.type, action: body.do }));
+      case 'save_shipping_rule': return json(await saveShippingRule(lib, body.rule || {}));
+      case 'apply_shipping_rules': return json(await applyShippingRules(lib, { itemIds, flatRuleId: body.flatRuleId, calcRuleId: body.calcRuleId, promo: body.promo }));
       case 'send_offers': return json(await sendWatcherOffers(lib, { offers: body.offers, message: body.message }));
-      default: return json({ error: 'Unknown action. Use promote, unpromote, start_sale, end_sale, send_offers, create_promotion or change_promotion.' }, 400);
+      default: return json({ error: 'Unknown action. Use promote, unpromote, start_sale, end_sale, send_offers, create_promotion, change_promotion, save_shipping_rule or apply_shipping_rules.' }, 400);
     }
   } catch (err) {
     if (err.status && err.status < 500) return json({ error: err.message }, err.status);
@@ -110,4 +129,18 @@ const DEMO_RESULTS = {
     { key: 'none', label: 'No promotion', kind: 'none', sales: 3, items: 3, revenue: 160.5, discount: 0, ad_fees: 0, avg_sale: 53.5, examples: [] },
   ],
   ebay: { promotions: [] },
+};
+
+const DEMO_SHIPPING = {
+  rules: {
+    combine_days: 7,
+    flat: [{ id: 'DEMO-F1', name: 'Extra cards ship free', group: 'flat', kind: 'each_extra_ships_for', amount: 0, summary: 'Each extra card ships free' }],
+    calculated: [{ id: 'DEMO-C1', name: 'One package', group: 'calculated', kind: 'combine_weight', summary: 'Weighed as one package (buyer pays shipping once)' }],
+    promo: null,
+  },
+  groups: [
+    { key: 'policy:1', policy_id: '1', name: 'Envelope, 3 business days', shipping: 'calculated', count: 2, min_price: 0.99, max_price: 19.99, item_ids: ['DEMO-1001', 'DEMO-1003'], using: { unknown: 2 } },
+    { key: 'policy:2', policy_id: '2', name: 'Parcel, 3 business days', shipping: 'calculated', count: 1, min_price: 899, max_price: 899, item_ids: ['DEMO-1002'], using: { unknown: 1 } },
+  ],
+  max_per_call: 25,
 };

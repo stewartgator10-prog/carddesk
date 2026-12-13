@@ -15,6 +15,7 @@ import { validateChanges, checkAgainstListings } from '../functions/seller-repri
 import { promoteListings, unpromoteListings, startSale, endSale, listSales } from './ebay-promotions.js';
 import { findWatched, sendWatcherOffers, promotionResults, ebayPromotionReport } from './ebay-offers.js';
 import { buildPromotion, createPromotion, listPromotions, changePromotion, resolveTarget } from './ebay-discounts.js';
+import { getShippingRules, saveShippingRule, applyShippingRules, shippingGroups, buildRuleXml } from './ebay-shipping-discounts.js';
 
 export const MAX_CHECK_PER_CALL = 6;     // each check uploads photos + calls eBay; keeps a call well under the time limit
 export const MAX_PUBLISH_PER_CALL = 10;
@@ -490,6 +491,45 @@ export async function changePromotionTool({ db, userId, getToken, deps = {} }, {
   if (user_confirmed !== true) throw toolError(`This will ${action} a live eBay promotion. Tell the user which one (name and what it does), get a clear yes, then call again with user_confirmed=true.`);
   const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
   try { return await changePromotion(lib, { id: promotion_id, type, action }); } catch (e) { return promoErr(e); }
+}
+
+// ---------- combined shipping ----------
+export async function listShippingRulesTool({ db, userId, getToken, deps = {} }) {
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try {
+    const [rules, groups] = await Promise.all([getShippingRules(lib), shippingGroups(lib)]);
+    return { rules, listings_by_shipping_policy: groups.map(({ item_ids, ...g }) => ({ ...g, item_ids: item_ids.slice(0, 50), more_item_ids: Math.max(0, item_ids.length - 50) })) };
+  } catch (e) { return promoErr(e); }
+}
+
+// Flat connector arguments -> a rule spec.
+export function shippingRuleSpec(a = {}) {
+  if (a.combine_days !== undefined && !a.kind) return { combineDays: a.combine_days };
+  return { kind: a.kind, action: a.action || 'add', id: a.rule_id, name: a.name, amount: a.amount, pct: a.percent_off, ounces: a.ounces, cost: a.shipping_cost, orderAmount: a.min_spend, itemCount: a.min_items };
+}
+
+export async function setShippingRuleTool({ db, userId, getToken, deps = {} }, args = {}) {
+  const spec = shippingRuleSpec(args);
+  let summary;
+  try { summary = buildRuleXml(spec).summary; } catch (e) { throw toolError(e.message); }
+  if (args.user_confirmed !== true) throw toolError(`Not saved yet. This changes the shipping discounts on the seller's eBay account (every listing that uses this rule):\n${summary}\nShow the user this, get a clear yes, then call again with the same arguments and user_confirmed=true.`);
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try { return await saveShippingRule(lib, spec); } catch (e) { return promoErr(e); }
+}
+
+export async function applyShippingRulesTool({ db, userId, getToken, deps = {} }, { item_ids, shipping_policy, flat_rule_id, calculated_rule_id, promotional, user_confirmed }) {
+  let ids = [...new Set((item_ids || []).map(String))];
+  if (!ids.length && shipping_policy) {
+    const groups = await shippingGroups({ db, userId });
+    const want = String(shipping_policy).toLowerCase();
+    const g = groups.find((x) => x.policy_id === String(shipping_policy)) || groups.find((x) => x.name.toLowerCase().includes(want));
+    if (!g) throw toolError(`No live listings on a shipping policy matching "${shipping_policy}". Use list_shipping_rules to see the policies.`);
+    ids = g.item_ids;
+  }
+  if (!ids.length) throw toolError('Give item_ids from list_listings, or shipping_policy (a name or id from list_shipping_rules).');
+  if (user_confirmed !== true) throw toolError(`This changes the shipping discount on ${ids.length} LIVE eBay listing${ids.length === 1 ? '' : 's'} (25 per call; the answer lists the rest in "remaining"). Tell the user which listings and which rule, get a clear yes, then call again with user_confirmed=true.`);
+  const lib = { db, userId, token: await getToken(), fetchImpl: deps.fetchImpl || fetch };
+  try { return await applyShippingRules(lib, { itemIds: ids, flatRuleId: flat_rule_id, calcRuleId: calculated_rule_id, promo: promotional }); } catch (e) { return promoErr(e); }
 }
 
 // A card's photos. Photo numbers are 1-based in eBay order; photo 1 is the main photo.
