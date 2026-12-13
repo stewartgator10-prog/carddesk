@@ -40,7 +40,7 @@ const EDIT = { readOnlyHint: false, destructiveHint: false, idempotentHint: true
 
 export function buildServer(ctx) {
   const server = new McpServer({ name: 'carddesk', version: '1.0.0' }, {
-    instructions: 'CardDesk is a trading card seller\'s workspace. Cards are photographed in the CardDesk Snap tab on a phone, identified by AI, then reviewed, approved, checked with eBay and published. Prices are USD. Always show the user what you are about to change on eBay and get a clear yes before publish_cards. The seller also keeps a personal collection (collection_summary, list_collection, update_collection): cards held, valued nightly, with alerts when a card is ready to review for listing; send_collection_to_listing moves them into the Snap queue. Live eBay listings: list_listings, set_best_offer, change_listing_prices, promote_listings, start_sale, end_sale, create_promotion, change_promotion and send_watcher_offers change real listings or reach real buyers and need the user\'s explicit yes (user_confirmed=true), like publish_cards. Photos: edit_card_photos straightens and crops a card\'s photos so the card fills them, reorders or removes them, and (with the user\'s yes) sends them to a card already live on eBay.',
+    instructions: 'CardDesk is a trading card seller\'s workspace. Cards are photographed in the CardDesk Snap tab on a phone, identified by AI, then reviewed, approved, checked with eBay and published. Prices are USD. Always show the user what you are about to change on eBay and get a clear yes before publish_cards. The seller also keeps a personal collection (collection_summary, list_collection, update_collection): cards held, valued nightly, with alerts when a card is ready to review for listing; send_collection_to_listing moves them into the Snap queue. Live eBay listings: list_listings, set_best_offer, change_listing_prices, promote_listings, start_sale, end_sale, create_promotion, change_promotion, set_shipping_rule, apply_shipping_rules and send_watcher_offers change real listings or reach real buyers and need the user\'s explicit yes (user_confirmed=true), like publish_cards. Photos: edit_card_photos straightens and crops a card\'s photos so the card fills them, reorders or removes them, and (with the user\'s yes) sends them to a card already live on eBay.',
   });
   const run = (name, fn) => async (args) => {
     console.info('mcp tool', name, ctx.userId);
@@ -269,6 +269,37 @@ export function buildServer(ctx) {
     inputSchema: { promotion_id: z.string(), type: z.enum(['ORDER_DISCOUNT', 'VOLUME_DISCOUNT', 'CODED_COUPON', 'MARKDOWN_SALE']), action: z.enum(['pause', 'resume', 'end', 'delete']), user_confirmed: confirmed },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   }, run('change_promotion', (c, a) => tools.changePromotionTool(c, a)));
+
+  server.registerTool('list_shipping_rules', {
+    title: 'List combined-shipping rules',
+    description: 'The seller\'s eBay shipping-discount rules (flat: each extra card ships for $X / $X off / N% off; calculated: weigh the order as one package or take ounces off each extra card; one promotional rule: free or $X shipping over a spend, for N+ cards, or a cap per order), how many days buyers have to combine purchases, and live listings grouped by shipping policy with which rule each uses (as last checked; "unknown" = never set from CardDesk). Read-only.',
+    inputSchema: {}, annotations: { ...READ, openWorldHint: true },
+  }, run('list_shipping_rules', (c) => tools.listShippingRulesTool(c)));
+
+  server.registerTool('set_shipping_rule', {
+    title: 'Add, change or delete a combined-shipping rule',
+    description: 'Changes the shipping discounts on the seller\'s LIVE eBay account. kind: each_extra_ships_for (amount; 0 = extra cards ship free), each_extra_off (amount), each_extra_pct_off (percent_off), combine_weight (calculated shipping: buyer pays shipping once on the combined weight), weight_off (ounces), promo_spend (shipping_cost, often 0, when they spend min_spend), promo_items (shipping_cost when they buy min_items+), promo_cap (shipping_cost = most per order; only one promotional rule exists, so this replaces it with action "update"). action: add (default), update or delete (rule_id from list_shipping_rules; promotional rules need no id). Or pass only combine_days (0, 3, 5, 7, 14 or 30) for how long buyers have to combine purchases. Call first WITHOUT user_confirmed for a plain summary; show it, get an explicit yes, then call again with user_confirmed=true.',
+    inputSchema: {
+      kind: z.enum(['each_extra_ships_for', 'each_extra_off', 'each_extra_pct_off', 'combine_weight', 'weight_off', 'promo_spend', 'promo_items', 'promo_cap']).optional(),
+      action: z.enum(['add', 'update', 'delete']).optional(), rule_id: z.string().optional(), name: z.string().max(50).optional(),
+      amount: z.number().min(0).max(100).optional(), percent_off: z.number().int().min(1).max(100).optional(), ounces: z.number().int().min(1).max(160).optional(),
+      shipping_cost: z.number().min(0).max(500).optional(), min_spend: z.number().positive().optional(), min_items: z.number().int().min(2).max(100).optional(),
+      combine_days: z.union([z.literal(0), z.literal(3), z.literal(5), z.literal(7), z.literal(14), z.literal(30)]).optional(),
+      user_confirmed: z.boolean().optional().describe('true only after the user approved the summary'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  }, run('set_shipping_rule', (c, a) => tools.setShippingRuleTool(c, a)));
+
+  server.registerTool('apply_shipping_rules', {
+    title: 'Choose which listings use a shipping rule',
+    description: 'Sets which combined-shipping rule LIVE eBay listings use. item_ids, or shipping_policy (a policy name or id from list_shipping_rules, e.g. "envelope") for every listing on it. flat_rule_id applies to flat-rate listings, calculated_rule_id to calculated-shipping ones ("none" removes the rule); promotional true/false turns the promotional rule on or off. Up to 25 listings per call; call again with "remaining". Each listing is read back: if eBay keeps the shipping policy\'s own setting it stops after the first listing and explains the Seller Hub fix. Get the user\'s explicit yes, then pass user_confirmed=true.',
+    inputSchema: {
+      item_ids: z.array(z.string()).max(2000).optional(), shipping_policy: z.string().optional(),
+      flat_rule_id: z.string().optional(), calculated_rule_id: z.string().optional(), promotional: z.boolean().optional(),
+      user_confirmed: z.boolean().optional().describe('true only after the user explicitly approved this change'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  }, run('apply_shipping_rules', (c, a) => tools.applyShippingRulesTool(c, a)));
 
   server.registerTool('edit_card_photos', {
     title: 'Edit a card\'s listing photos',

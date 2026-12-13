@@ -32,7 +32,8 @@ Plan: the lowest plan that includes it on Tyche Cards.
 | Best Offer on/off, 90% auto-accept/decline; 2% promotion on new listings | Pro | Live | |
 | Promotions on live listings: Promoted Listings at a chosen ad rate, and sales (5–80% off, 1–45 days), for picked cards or all; Repricer and the AI connector | Pro | Live | Sales need an eBay Store |
 | Offers to watchers (eBay's offers to interested buyers, % off or a set price, 2 days) and promotion results (sales by discount, watcher offer, Promoted Listings or none, plus eBay's per-discount report); Repricer and the AI connector | Pro | Live | |
-| Promotion builder: order discounts, buy X get Y, volume pricing, coupons (public or private code), sales; all listings / chosen / category + price range, leave out up to 100; start and end dates; every promotion on the account with pause, resume, end; Repricer and the AI connector | Pro | Live | Most types need an eBay Store. Next: combined shipping rules |
+| Promotion builder: order discounts, buy X get Y, volume pricing, coupons (public or private code), sales; all listings / chosen / category + price range, leave out up to 100; start and end dates; every promotion on the account with pause, resume, end; Repricer and the AI connector | Pro | Live | Most types need an eBay Store. |
+| Combined shipping: eBay shipping-discount rules (each extra card ships free / $X / $X off / % off; calculated shipping weighed as one package or oz off; one promotional rule: free or $X over a spend, for N+ cards, or a cap per order), days to combine purchases, and which listings use them (ticked or by shipping policy, 25 at a time, read back from eBay); Repricer and the AI connector | Pro | Live | eBay may keep a shipping policy's own setting: then the seller ticks "Apply shipping discount" in that policy in Seller Hub (the screen says so). |
 | Scheduled markdowns (e.g. -5% every 14 days unsold) | Pro | Idea | |
 | Price history charts per card | Pro | Idea | |
 

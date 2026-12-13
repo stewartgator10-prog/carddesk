@@ -14,6 +14,12 @@ const listings = [
   L('103', 'Pikachu ex 132/106 Surging Sparks NM', 260),
 ];
 let sales = [];
+let shipRules = { combine_days: 7, flat: [{ id: 'F1', name: 'Extra cards ship free', kind: 'each_extra_ships_for', amount: 0, summary: 'Each extra card ships free' }], calculated: [{ id: 'C1', name: 'One package', kind: 'combine_weight', summary: 'Weighed as one package (buyer pays shipping once)' }], promo: null };
+const envIds = Array.from({ length: 30 }, (_, i) => String(500 + i));
+const shipGroups = [
+  { key: 'policy:275074476018', policy_id: '275074476018', name: 'Calculated: US_eBayStandardEnvelope , 3 busine', shipping: 'calculated', count: 30, min_price: 0.99, max_price: 19.99, item_ids: envIds, using: { unknown: 30 } },
+  { key: 'policy:274881268018', policy_id: '274881268018', name: 'Calculated: USPSParcel , 3 business days', shipping: 'calculated', count: 17, min_price: 6.49, max_price: 73.89, item_ids: ['900'], using: { unknown: 17 } },
+];
 let promos = [
   { id: 'P1', name: 'Spend $50 holiday', type: 'ORDER_DISCOUNT', type_label: 'Order discount', status: 'RUNNING', starts_at: '2026-12-10T00:00:00Z', ends_at: '2026-12-30T00:00:00Z', coupon_code: null, made_in_carddesk: true, summary: 'Order discount: 10% off the order when they spend $50+. On all your listings.' },
   { id: 'C2', name: 'Seller Hub coupon', type: 'CODED_COUPON', type_label: 'Coupon', status: 'SCHEDULED', starts_at: '2026-12-20T00:00:00Z', ends_at: '2026-12-31T00:00:00Z', coupon_code: 'HUBSAVE15', made_in_carddesk: false, summary: null, tagline: '15% off $25+' },
@@ -47,6 +53,7 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
         { key: 'ads', label: 'Promoted Listings', kind: 'ads', sales: 1, items: 1, revenue: 20, discount: 0, ad_fees: 1.2, avg_sale: 20 },
         { key: 'none', label: 'No promotion', kind: 'none', sales: 3, items: 3, revenue: 160.5, discount: 0, ad_fees: 0, avg_sale: 53.5 }],
       ebay: { promotions: [{ id: 'P1', type: 'MARKDOWN_SALE', sales: 140, total_sales: 412.5, orders: 3, items: 3, discount: 24.7, lift_pct: 18 }] } }) }); }
+    if (req.method() === 'GET' && view === 'shipping') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ demo: false, rules: shipRules, groups: shipGroups, max_per_call: 25 }) });
     if (req.method() === 'GET') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ demo: false, sales }) });
     const b = JSON.parse(req.postData()); calls.push(`${b.action} ${(b.itemIds || []).join(',')}${b.rate ? ' @' + b.rate : ''}${b.pct ? ' ' + b.pct + '%x' + b.days : ''}${b.saleId ? ' ' + b.saleId : ''}`);
     const ok = (b.itemIds || []).map((id) => ({ item_id: id, ok: true }));
@@ -66,6 +73,19 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
     }
     if (b.action === 'change_promotion') { calls.push(`change_promotion ${b.id} ${b.do}`); promos = promos.map((p) => (p.id === b.id ? { ...p, status: b.do === 'pause' ? 'PAUSED' : p.status } : p)); return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) }); }
     if (b.action === 'send_offers') { calls.push('send_offers ' + b.offers.map((o) => o.itemId + (o.pct ? '@' + o.pct + '%' : '=$' + o.price)).join(',') + ' msg:' + !!b.message); return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sent: b.offers.length, buyers: 4, results: b.offers.map((o) => ({ item_id: o.itemId, ok: true, buyers: 2 })) }) }); }
+    if (b.action === 'save_shipping_rule') {
+      const r = b.rule; calls.push(`save_shipping_rule${b.preview ? '(preview)' : ''} ${JSON.stringify(r)}`);
+      const summary = r.combineDays !== undefined ? `Buyers have ${r.combineDays} days to combine purchases into one payment.` : r.kind === 'promo_items' ? `Free shipping when the buyer buys ${r.itemCount}+ cards` : 'Shipping rule';
+      if (b.preview) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ preview: true, summary }) });
+      if (r.kind === 'promo_items') shipRules = { ...shipRules, promo: { kind: 'promo_items', cost: 0, itemCount: r.itemCount, summary } };
+      if (r.combineDays !== undefined) shipRules = { ...shipRules, combine_days: r.combineDays };
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ saved: true, summary, rules: shipRules }) });
+    }
+    if (b.action === 'apply_shipping_rules') {
+      calls.push(`apply_shipping_rules n=${b.itemIds.length} calc=${b.calcRuleId} promo=${b.promo}`);
+      const batch = b.itemIds.slice(0, 25);
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ changed: batch.length, results: batch.map((id) => ({ item_id: id, ok: true })), remaining: b.itemIds.slice(25), not_tried: [] }) });
+    }
     if (b.action === 'end_sale') { sales = []; return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ended: true, ends_at: new Date().toISOString() }) }); }
     return route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"?"}' });
   });
@@ -177,6 +197,39 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
   await panel.scrollIntoViewIfNeeded();
   await page.screenshot({ path: OUT + '/promo-watchers-390.png', fullPage: true });
   log.push('watchers overflow px: ' + await overflow(page));
+
+  // ---- Combined shipping ----
+  await panel.getByRole('tab', { name: 'Combined shipping' }).click();
+  const rulesBox = panel.getByRole('region', { name: 'Your shipping rules' });
+  await rulesBox.getByText('Extra cards ship free').waitFor();
+  log.push('ship rules: ' + (await rulesBox.innerText()).replace(/\s+/g, ' ').slice(0, 200));
+  await rulesBox.getByRole('button', { name: 'Add a rule' }).click();
+  await rulesBox.getByText('Free (or $X) shipping when the buyer buys N+ cards').click();
+  await rulesBox.getByLabel('When they buy (cards)').fill('3');
+  await page.screenshot({ path: OUT + '/promo-shipping-390.png', fullPage: true });
+  log.push('shipping overflow px: ' + await overflow(page));
+  await rulesBox.getByRole('button', { name: 'Save rule' }).click();
+  dlg = page.getByRole('alertdialog');
+  log.push('rule asks: ' + (await dlg.innerText()).replace(/\s+/g, ' ').slice(0, 220));
+  log.push('saved before yes: ' + calls.filter((c) => /^save_shipping_rule \{/.test(c)).length);
+  await dlg.getByRole('button', { name: 'Save rule' }).click();
+  await page.getByText(/^Saved\. Free shipping/).waitFor();
+  log.push('promo rule shown: ' + await rulesBox.getByText('Free shipping when the buyer buys 3+ cards').count());
+  const useBox = panel.getByRole('region', { name: 'Which listings use them' });
+  await useBox.getByText('Calculated: US_eBayStandardEnvelope', { exact: false }).click();
+  await useBox.getByLabel('Calculated-shipping listings').selectOption('C1');
+  await useBox.getByLabel('Promotional rule').selectOption('on');
+  await useBox.getByRole('button', { name: 'Apply to 30 listings' }).click();
+  dlg = page.getByRole('alertdialog');
+  log.push('apply asks: ' + (await dlg.innerText()).replace(/\s+/g, ' ').slice(0, 300));
+  log.push('applied before yes: ' + calls.filter((c) => c.startsWith('apply_shipping_rules')).length);
+  await page.screenshot({ path: OUT + '/promo-shipping-confirm.png' });
+  await dlg.getByRole('button', { name: 'Apply to 30 listings' }).click();
+  await useBox.getByRole('status').waitFor();
+  log.push('apply result: ' + (await useBox.getByRole('status').innerText()).replace(/\s+/g, ' ') + ' | ' + calls.filter((c) => c.startsWith('apply_shipping_rules')).join(' >> '));
+  await panel.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: OUT + '/promo-shipping-done-390.png', fullPage: true });
+  log.push('shipping overflow after px: ' + await overflow(page));
 
   // ---- Results ----
   await panel.getByRole('tab', { name: 'Results' }).click();
