@@ -226,6 +226,35 @@ export async function fetchActiveListings(accessToken) {
 
 // Syncs active listings into Supabase. Listings no longer returned by eBay are
 // marked 'Ended' (not deleted) so history and inventory links survive.
+// A card listed from Snap carries SKU SNAP-<first 10 of its id>. When it's relisted (in Seller Hub
+// or with eBay's Relist) the new listing keeps that SKU but gets a new item number: point the card
+// at its newest listing (live or since ended) so "On eBay" opens the right page.
+const snapSkuOf = (card) => card.sku || `SNAP-${String(card.id).replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+export async function relinkSnapCards(db, userId) {
+  const { data: listings, error: lErr } = await db.from('ebay_listings').select('item_id, sku, start_time').eq('user_id', userId).ilike('sku', 'SNAP-%');
+  if (lErr) throw lErr;
+  const newest = new Map();
+  for (const r of listings || []) {
+    if (!/^SNAP-[0-9A-F]{10}$/i.test(r.sku || '')) continue;
+    const k = r.sku.toUpperCase(); const had = newest.get(k);
+    if (!had || String(r.start_time || '') > String(had.start_time || '')) newest.set(k, r);
+  }
+  if (!newest.size) return { relinked: 0 };
+  const { data, error } = await db.from('snap_items').select('id, sku, ebay_item_id').eq('user_id', userId).eq('status', 'listed').not('ebay_item_id', 'is', null);
+  if (error) throw error;
+  let relinked = 0;
+  for (const card of data || []) {
+    const now = newest.get(snapSkuOf(card).toUpperCase());
+    if (!now || String(now.item_id) === String(card.ebay_item_id)) continue;
+    const { error: upErr } = await db.from('snap_items')
+      .update({ ebay_item_id: String(now.item_id), ebay_url: `https://www.ebay.com/itm/${now.item_id}` })
+      .eq('user_id', userId).eq('id', card.id);
+    if (upErr) throw upErr;
+    relinked += 1;
+  }
+  return { relinked };
+}
+
 export async function syncListings(supabaseAdmin, userId) {
   const acct = await getAccount(supabaseAdmin, userId);
   if (!acct) {
@@ -243,6 +272,8 @@ export async function syncListings(supabaseAdmin, userId) {
       .upsert(rows.slice(i, i + 500), { onConflict: 'account_id,item_id' });
     if (error) throw error;
   }
+
+  await relinkSnapCards(supabaseAdmin, userId).catch((e) => console.error('relink snap cards', e.message));
 
   // Anything still 'Active' that wasn't touched in this sync has ended/sold out.
   const { data: ended, error: endErr } = await supabaseAdmin.from('ebay_listings')

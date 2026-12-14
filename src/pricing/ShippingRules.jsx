@@ -95,21 +95,25 @@ export default function ShippingRules({ selected, demo, notify }) {
       { title: 'Combined shipping', confirmLabel: `Apply to ${plural(target.ids.length, 'listing')}` });
     if (!ok) return;
     setBusy('apply'); setLast(null);
-    let ids = target.ids; let changed = 0; const failed = []; let note = null; let stopped = null; let error = null;
+    let ids = target.ids; const changedList = []; const skipped = []; let note = null; let stopped = null; let error = null;
+    const body = (itemIds) => ({ action: 'apply_shipping_rules', itemIds, flatRuleId: flat || undefined, calcRuleId: calc || undefined, promo: promo ? promo === 'on' : undefined });
     try {
       while (ids.length) {
-        const r = await promoCall({ action: 'apply_shipping_rules', itemIds: ids, flatRuleId: flat || undefined, calcRuleId: calc || undefined, promo: promo ? promo === 'on' : undefined });
-        changed += r.changed || 0;
-        failed.push(...(r.results || []).filter((x) => !x.ok));
+        let r;
+        // Applying the same choice twice is harmless, so a timed-out request is simply sent again once.
+        try { r = await promoCall(body(ids)); } catch (e) { if (e.status !== 504) throw e; r = await promoCall(body(ids)); }
+        changedList.push(...(r.changed_listings || (r.results || []).filter((x) => x.ok)));
+        skipped.push(...(r.skipped || (r.results || []).filter((x) => !x.ok)));
         note = r.note || note; stopped = r.stopped || stopped;
         if (r.stopped || !r.remaining?.length) break;
         ids = r.remaining;
-        setBusy(`apply:${changed}`);
+        setBusy(`apply:${changedList.length}`);
       }
-    } catch (e) { error = e.message; }
+    } catch (e) { error = e.status === 504 ? 'eBay was too slow to answer. Everything changed so far is kept; tap Apply again to carry on.' : e.message; }
     finally { setBusy(null); }
-    setLast({ changed, failed, note, stopped, error });
-    notify(`${demo ? 'Demo: ' : ''}${plural(changed, 'listing')} changed.${failed.length ? ` ${failed.length} not changed.` : ''}${error ? ` ${error}` : ''}`);
+    const changed = changedList.length;
+    setLast({ changed, changedList, skipped, note, stopped, error });
+    notify(`${demo ? 'Demo: ' : ''}${plural(changed, 'listing')} changed.${skipped.length ? ` ${skipped.length} skipped.` : ''}${error ? ` ${error}` : ''}`);
     if (!demo) load();
   }
 
@@ -198,7 +202,8 @@ export default function ShippingRules({ selected, demo, notify }) {
             {groups.map((g) => (
               <label key={g.key} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: '0.8rem' }}>
                 <input type="radio" name="ship-who" checked={who === g.key} onChange={() => setWho(g.key)} style={radio} />
-                <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{g.name} <span className="ink-dim">· {plural(g.count, 'listing')}{g.shipping ? ` · ${g.shipping === 'flat' ? 'flat-rate' : 'calculated'}` : ''}{g.min_price != null ? ` · ${usd(g.min_price)}–${usd(g.max_price)}` : ''}</span></span>
+                <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{g.name} <span className="ink-dim">· {plural(g.count, 'listing')}{g.shipping ? ` · ${g.shipping === 'flat' ? 'flat-rate' : 'calculated'}` : ''}{g.min_price != null ? ` · ${usd(g.min_price)}–${usd(g.max_price)}` : ''}</span>
+                  {g.checked > 0 && <><br /><span className="ink-faint">Confirmed on eBay: promotional rule on {g.promo_on} of {g.count}{g.rule_on ? ` · a shipping rule on ${g.rule_on}` : ''}</span></>}</span>
               </label>
             ))}
           </div>
@@ -222,11 +227,28 @@ export default function ShippingRules({ selected, demo, notify }) {
             {spin('apply') || <Truck size={14} />} {busy?.startsWith('apply:') ? `${busy.slice(6)} done…` : `Apply to ${target.short}`}
           </button>
           {last && (
-            <div role={last.failed.length || last.error ? 'alert' : 'status'} style={{ fontSize: '0.8rem', display: 'grid', gap: 4, overflowWrap: 'anywhere' }}>
-              <span>{plural(last.changed, 'listing')} changed{last.failed.length ? `, ${last.failed.length} not changed` : ''}.</span>
-              {last.failed.slice(0, 5).map((x) => <span key={x.item_id} className="ink-dim">{x.item_id}: {x.error}</span>)}
+            <div role={last.stopped === 'alarm' || last.error ? 'alert' : 'status'} style={{ fontSize: '0.8rem', display: 'grid', gap: 6, overflowWrap: 'anywhere' }}>
+              <span><strong>{plural(last.changed, 'listing')} changed</strong>{last.skipped.length ? `, ${last.skipped.length} skipped` : ''}.</span>
               {last.error && <span className="accent-red">Stopped: {last.error}</span>}
               {last.note && <span className={last.stopped === 'alarm' ? 'accent-red' : 'ink-dim'}>{last.note}</span>}
+              {last.skipped.length > 0 && (
+                <details open={last.skipped.length <= 10}>
+                  <summary style={{ cursor: 'pointer' }}>Skipped ({last.skipped.length})</summary>
+                  <ul aria-label="Skipped listings" style={{ margin: '6px 0 0', paddingLeft: 18, display: 'grid', gap: 4 }}>
+                    {last.skipped.map((x) => (
+                      <li key={x.item_id}><a href={`https://www.ebay.com/itm/${x.item_id}`} target="_blank" rel="noreferrer">{x.item_id}</a>{x.title ? ` · ${x.title}` : ''}<br /><span className="ink-dim">{x.error}</span></li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {last.changed > 0 && (
+                <details>
+                  <summary style={{ cursor: 'pointer' }}>Changed ({last.changed})</summary>
+                  <ul aria-label="Changed listings" style={{ margin: '6px 0 0', paddingLeft: 18, display: 'grid', gap: 2 }}>
+                    {last.changedList.map((x) => <li key={x.item_id}>{x.item_id}{x.title ? ` · ${x.title}` : ''}</li>)}
+                  </ul>
+                </details>
+              )}
             </div>
           )}
         </section>
