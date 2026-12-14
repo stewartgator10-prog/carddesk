@@ -158,11 +158,12 @@ export default function PromotePanel({ selected, listings, demo, defaultRate, on
 
 // Small labels for a listing row.
 export function PromoBadges({ listing }) {
-  if (listing.promoRate == null && !listing.sale) return null;
+  if (listing.promoRate == null && !listing.sale && !listing.shipDeal) return null;
   return (
     <>
       {listing.promoRate != null && <span className="accent-green" title="Promoted Listings ad rate">Ad {listing.promoRate}%</span>}
       {listing.sale && <span className="accent-green" title="On sale on eBay">Sale {listing.sale.pct}% · ends {day(listing.sale.endsAt)}</span>}
+      {listing.shipDeal && <span className="accent-green" title="Combined-shipping discount confirmed on eBay">{listing.shipDeal.promo ? 'Ship deal' : 'Combined ship'}</span>}
     </>
   );
 }

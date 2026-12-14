@@ -18,24 +18,37 @@ const RULES_XML = `<?xml version="1.0"?><GetShippingDiscountProfilesResponse xml
 <CombinedDuration>Days_14</CombinedDuration></GetShippingDiscountProfilesResponse>`;
 
 // A fake eBay Trading API: answers by call name; listings keep their discount fields unless `ignore` is set.
-function fakeEbay({ ignore = false, dropServices = false, policy = true } = {}) {
+// moved: ids whose shipping policy really changes after the revise; flaky: ids whose first
+// read-back after the revise leaves out the policy (a full re-read shows it); refuse: id -> [code, message];
+// endedIds: listings eBay reports as ended; services: services in a different order after the revise.
+function fakeEbay({ ignore = false, dropServices = false, policy = true, moved = [], flaky = [], refuse = {}, endedIds = [], reorder = false, delayMs = 0 } = {}) {
   const items = {};
   const calls = [];
-  const item = (id) => (items[id] ||= { discount: '0', promo: false });
+  const item = (id) => (items[id] ||= { discount: '0', promo: false, revised: false, reads: 0 });
   const fetchImpl = async (url, init) => {
     const name = init.headers['X-EBAY-API-CALL-NAME'];
     calls.push({ name, body: init.body });
+    if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
     const ok = (inner) => new Response(`<?xml version="1.0"?><${name}Response xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack>${inner}</${name}Response>`, { status: 200 });
     if (name === 'GetShippingDiscountProfiles') return ok(RULES_XML.replace(/^[\s\S]*?<Ack>Success<\/Ack>/, '').replace('</GetShippingDiscountProfilesResponse>', ''));
     const id = (init.body.match(/<ItemID>([^<]+)<\/ItemID>/) || [])[1];
     if (name === 'GetItem') {
       const it = item(id);
-      const services = it.lost ? '' : '<ShippingServiceOptions><ShippingService>USPSFirstClass</ShippingService><ShippingServiceCost currencyID="USD">1.25</ShippingServiceCost></ShippingServiceOptions>';
-      const prof = policy ? '<SellerProfiles><SellerShippingProfile><ShippingProfileID>275074476018</ShippingProfileID></SellerShippingProfile></SellerProfiles>' : '';
-      return ok(`<Item><ItemID>${id}</ItemID>${prof}<ShippingDetails>${services}<ShippingType>Calculated</ShippingType><ShippingDiscountProfileID>${it.discount}</ShippingDiscountProfileID><PromotionalShippingDiscount>${it.promo}</PromotionalShippingDiscount></ShippingDetails></Item>`);
+      const a = '<ShippingServiceOptions><ShippingService>USPSFirstClass</ShippingService></ShippingServiceOptions>';
+      const b = '<ShippingServiceOptions><ShippingService>USPSPriority</ShippingService></ShippingServiceOptions>';
+      const services = it.lost ? '' : reorder && it.revised ? b + a : a + b;
+      const full = /DetailLevel/.test(init.body);
+      if (it.revised) it.reads += 1;
+      const pol = moved.includes(id) && it.revised ? '999' : '275074476018';
+      const hide = flaky.includes(id) && it.revised && !full;
+      const prof = policy && !hide ? `<SellerProfiles><SellerShippingProfile><ShippingProfileID>${pol}</ShippingProfileID><ShippingProfileName>Policy ${pol} (${pol})</ShippingProfileName></SellerShippingProfile></SellerProfiles>` : '';
+      const status = endedIds.includes(id) ? '<SellingStatus><ListingStatus>Completed</ListingStatus></SellingStatus>' : '<SellingStatus><ListingStatus>Active</ListingStatus></SellingStatus>';
+      return ok(`<Item><ItemID>${id}</ItemID>${status}${prof}<ShippingDetails>${services}<ShippingType>Calculated</ShippingType><ShippingDiscountProfileID>${it.discount}</ShippingDiscountProfileID><PromotionalShippingDiscount>${it.promo}</PromotionalShippingDiscount></ShippingDetails></Item>`);
     }
     if (name === 'ReviseFixedPriceItem') {
       const it = item(id);
+      if (refuse[id]) return new Response(`<?xml version="1.0"?><${name}Response xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Failure</Ack><Errors><LongMessage>${refuse[id][1]}</LongMessage><ErrorCode>${refuse[id][0]}</ErrorCode><SeverityCode>Error</SeverityCode></Errors></${name}Response>`, { status: 200 });
+      it.revised = true;
       if (dropServices) it.lost = true;
       if (!ignore) {
         const d = init.body.match(/<ShippingDiscountProfileID>([^<]+)</); if (d) it.discount = d[1];
@@ -109,13 +122,68 @@ test('stops after the first listing when eBay keeps the shipping policy setting'
   assert.equal(eb.calls.filter((c) => c.name === 'ReviseFixedPriceItem').length, 1);
 });
 
-test('stops everything if a listing\'s shipping looks different afterwards', async () => {
+const lib = (db, eb, extra = {}) => ({ db, userId: U, token: 't', fetchImpl: eb.fetchImpl, recheckMs: 0, ...extra });
+
+test('a listing whose policy really changed is skipped and reported; the rest still change', async () => {
+  const ids = ['1', '2', '3', '4', '5'];
+  const db = fakeDb({ ebay_listings: ids.map((id) => listing(id)) });
+  const eb = fakeEbay({ moved: ['2'] });
+  const r = await applyShippingRules(lib(db, eb), { itemIds: ids, promo: true });
+  assert.equal(r.stopped, undefined);
+  assert.equal(r.changed, 4);
+  assert.deepEqual(r.changed_listings.map((x) => x.item_id), ['1', '3', '4', '5']);
+  assert.deepEqual(r.skipped.map((x) => [x.item_id, x.reason, x.field, x.after]), [['2', 'changed', 'shipping policy', 'Policy 999']]);
+  assert.match(r.skipped[0].error, /different shipping policy after the change/);
+});
+
+test('a policy read-back that leaves out the policy is re-read in full, not flagged; service order is ignored', async () => {
   const db = fakeDb({ ebay_listings: [listing('1'), listing('2')] });
-  const eb = fakeEbay({ dropServices: true });
-  const r = await applyShippingRules({ db, userId: U, token: 't', fetchImpl: eb.fetchImpl }, { itemIds: ['1', '2'], calcRuleId: '221' });
+  const eb = fakeEbay({ flaky: ['1', '2'], reorder: true });
+  const r = await applyShippingRules(lib(db, eb), { itemIds: ['1', '2'], promo: true });
+  assert.equal(r.changed, 2);
+  assert.deepEqual(r.skipped, []);
+  assert.ok(eb.calls.some((c) => c.name === 'GetItem' && /DetailLevel>ReturnAll/.test(c.body)));
+  // Services come from the policy and CardDesk never sends them for policy listings: not compared.
+  const db2 = fakeDb({ ebay_listings: [listing('7')] });
+  const r2 = await applyShippingRules(lib(db2, fakeEbay({ dropServices: true })), { itemIds: ['7'], promo: true });
+  assert.equal(r2.changed, 1);
+});
+
+test('stops everything after 3 listings really change, and services are still compared without a policy', async () => {
+  const ids = ['1', '2', '3', '4', '5', '6', '7', '8'];
+  const db = fakeDb({ ebay_listings: ids.map((id) => listing(id)) });
+  const r = await applyShippingRules(lib(db, fakeEbay({ moved: ids })), { itemIds: ids, promo: true });
   assert.equal(r.stopped, 'alarm');
-  assert.equal(r.results[0].alarm, true);
-  assert.equal(eb.calls.filter((c) => c.name === 'ReviseFixedPriceItem').length, 1);
+  assert.ok(r.skipped.filter((x) => x.reason === 'changed').length >= 3);
+  assert.deepEqual(r.remaining, []);
+  assert.ok(r.not_tried.length > 0);
+  const noPol = (id) => listing(id, { raw: { ShippingDetails: { ShippingType: 'Calculated' } } });
+  const db2 = fakeDb({ ebay_listings: [noPol('1')] });
+  const r2 = await applyShippingRules(lib(db2, fakeEbay({ policy: false, dropServices: true })), { itemIds: ['1'], promo: true });
+  assert.equal(r2.skipped[0].field, 'shipping services');
+});
+
+test('ended listings and listings eBay won\'t revise are skipped with a reason; ended ones leave the groups', async () => {
+  const ids = ['1', '2', '3', '4'];
+  const db = fakeDb({ ebay_listings: [...ids.map((id) => listing(id)), listing('5', { status: 'Ended' })] });
+  const eb = fakeEbay({ refuse: { 2: ['291', 'You are not allowed to revise ended listings.'], 3: ['21920299', 'VideoID(s) are not owned by the seller account.'] }, endedIds: ['4'] });
+  const r = await applyShippingRules(lib(db, eb), { itemIds: [...ids, '5'], promo: true });
+  assert.equal(r.changed, 1);
+  assert.deepEqual(r.skipped.map((x) => [x.item_id, x.reason]), [['2', 'ended'], ['3', 'video'], ['4', 'ended'], ['5', 'ended']]);
+  assert.match(r.skipped[1].error, /video isn't owned by your eBay account/);
+  const rows = db.tables.ebay_listings;
+  assert.deepEqual(rows.filter((x) => x.status === 'Ended').map((x) => x.item_id).sort(), ['2', '4', '5']);
+  const groups = await shippingGroups({ db, userId: U });
+  assert.equal(groups[0].count, 2);
+});
+
+test('stops starting new listings when time runs short and hands the rest back', async () => {
+  const ids = Array.from({ length: 12 }, (_, k) => String(k + 1));
+  const db = fakeDb({ ebay_listings: ids.map((id) => listing(id)) });
+  const r = await applyShippingRules(lib(db, fakeEbay({ delayMs: 15 }), { budgetMs: 60 }), { itemIds: ids, promo: true });
+  assert.ok(r.changed > 0 && r.changed < 12, `changed ${r.changed}`);
+  assert.equal(r.changed + r.remaining.length, 12);
+  assert.equal(r.stopped, undefined);
 });
 
 test('a listing without a policy sends its own services back; rule ids are checked; 25 per call', async () => {
@@ -184,4 +252,29 @@ test('an eBay refusal comes back with eBay\'s reason and code, and is logged wit
     assert.ok(logged.some((l) => l.includes('21916500') && l.includes('ShippingCostXForItemCountN')));
     assert.ok(!logged.some((l) => l.includes('SECRET-TOKEN')));
   } finally { console.error = orig; }
+});
+
+test('a relisted Snap card follows its SKU to its newest listing, live or ended', async () => {
+  const { relinkSnapCards } = await import('../netlify/lib/ebay-seller.js');
+  const db = fakeDb({
+    snap_items: [
+      { id: '5045c6ee-07d4-471b-aff7-443ed2027830', user_id: U, status: 'listed', sku: 'SNAP-5045C6EE07', ebay_item_id: '407429355347', ebay_url: 'https://www.ebay.com/itm/407429355347' },
+      { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', user_id: U, status: 'listed', sku: null, ebay_item_id: '500', ebay_url: 'x' },
+      { id: 'cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee', user_id: U, status: 'listed', sku: null, ebay_item_id: '600', ebay_url: 'y' },
+    ],
+    ebay_listings: [
+      { user_id: U, item_id: '407429355347', sku: 'SNAP-5045C6EE07', start_time: '2026-12-12T17:26:37Z', status: 'Ended' },
+      { user_id: U, item_id: '407430847391', sku: 'SNAP-5045C6EE07', start_time: '2026-12-13T14:39:24Z', status: 'Ended' },
+      { user_id: U, item_id: '500', sku: 'SNAP-AAAAAAAABB', start_time: '2026-12-01T00:00:00Z', status: 'Active' },
+      { user_id: U, item_id: '600', sku: 'SNAP-CCCCCCCCBB', start_time: '2026-12-01T00:00:00Z', status: 'Ended' },
+      { user_id: U, item_id: '601', sku: 'SNAP-CCCCCCCCBB', start_time: '2026-12-05T00:00:00Z', status: 'Active' },
+    ],
+  });
+  const r = await relinkSnapCards(db, U);
+  assert.equal(r.relinked, 2);
+  const cards = db.tables.snap_items;
+  assert.equal(cards[0].ebay_item_id, '407430847391');
+  assert.equal(cards[0].ebay_url, 'https://www.ebay.com/itm/407430847391');
+  assert.equal(cards[1].ebay_item_id, '500');
+  assert.equal(cards[2].ebay_item_id, '601');
 });

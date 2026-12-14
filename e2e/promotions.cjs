@@ -15,10 +15,11 @@ const listings = [
 ];
 let sales = [];
 let refuseShip = false;
+let applyCount = 0;
 let shipRules = { combine_days: 7, flat: [{ id: 'F1', name: 'Extra cards ship free', kind: 'each_extra_ships_for', amount: 0, summary: 'Each extra card ships free' }], calculated: [{ id: 'C1', name: 'One package', kind: 'combine_weight', summary: 'Weighed as one package (buyer pays shipping once)' }], promo: null };
 const envIds = Array.from({ length: 30 }, (_, i) => String(500 + i));
 const shipGroups = [
-  { key: 'policy:275074476018', policy_id: '275074476018', name: 'Calculated: US_eBayStandardEnvelope , 3 busine', shipping: 'calculated', count: 30, min_price: 0.99, max_price: 19.99, item_ids: envIds, using: { unknown: 30 } },
+  { key: 'policy:275074476018', policy_id: '275074476018', name: 'Calculated: US_eBayStandardEnvelope , 3 busine', shipping: 'calculated', count: 30, min_price: 0.99, max_price: 19.99, item_ids: envIds, using: { unknown: 30 }, checked: 6, promo_on: 6, rule_on: 0 },
   { key: 'policy:274881268018', policy_id: '274881268018', name: 'Calculated: USPSParcel , 3 business days', shipping: 'calculated', count: 17, min_price: 6.49, max_price: 73.89, item_ids: ['900'], using: { unknown: 17 } },
 ];
 let promos = [
@@ -85,8 +86,15 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
     }
     if (b.action === 'apply_shipping_rules') {
       calls.push(`apply_shipping_rules n=${b.itemIds.length} calc=${b.calcRuleId} promo=${b.promo}`);
+      applyCount += 1;
+      if (applyCount === 2) return route.fulfill({ status: 504, contentType: 'text/plain', body: 'timeout' });   // retried once by the screen
       const batch = b.itemIds.slice(0, 25);
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ changed: batch.length, results: batch.map((id) => ({ item_id: id, ok: true })), remaining: b.itemIds.slice(25), not_tried: [] }) });
+      const skip = { '503': ['changed', 'eBay shows a different shipping policy after the change: "Envelope" → "Copy of Envelope". Check it on eBay.'], '507': ['video', "eBay won't accept any change to this listing because its video isn't owned by your eBay account (eBay error 21920299). Remove or replace the video in Seller Hub, then try again."], '526': ['ended', 'This listing has ended on eBay.'] };
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        changed: batch.filter((id) => !skip[id]).length,
+        changed_listings: batch.filter((id) => !skip[id]).map((id) => ({ item_id: id, title: 'Envelope card ' + id })),
+        skipped: batch.filter((id) => skip[id]).map((id) => ({ item_id: id, title: 'Envelope card ' + id, reason: skip[id][0], error: skip[id][1] })),
+        remaining: b.itemIds.slice(25), not_tried: [] }) });
     }
     if (b.action === 'end_sale') { sales = []; return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ended: true, ends_at: new Date().toISOString() }) }); }
     return route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"?"}' });
@@ -237,16 +245,18 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
   refuseShip = false;
   const useBox = panel.getByRole('region', { name: 'Which listings use them' });
   await useBox.getByText('Calculated: US_eBayStandardEnvelope', { exact: false }).click();
-  await useBox.getByLabel('Calculated-shipping listings').selectOption('C1');
-  await useBox.getByLabel('Promotional rule').selectOption('on');
+  await useBox.getByLabel('Calculated-shipping listings', { exact: true }).selectOption('C1');
+  await useBox.getByLabel('Promotional rule', { exact: true }).selectOption('on');
   await useBox.getByRole('button', { name: 'Apply to 30 listings' }).click();
   dlg = page.getByRole('alertdialog');
   log.push('apply asks: ' + (await dlg.innerText()).replace(/\s+/g, ' ').slice(0, 300));
   log.push('applied before yes: ' + calls.filter((c) => c.startsWith('apply_shipping_rules')).length);
   await page.screenshot({ path: OUT + '/promo-shipping-confirm.png' });
   await dlg.getByRole('button', { name: 'Apply to 30 listings' }).click();
-  await useBox.getByRole('status').waitFor();
-  log.push('apply result: ' + (await useBox.getByRole('status').innerText()).replace(/\s+/g, ' ') + ' | ' + calls.filter((c) => c.startsWith('apply_shipping_rules')).join(' >> '));
+  await useBox.getByRole('status').waitFor({ timeout: 15000 });
+  log.push('apply result: ' + (await useBox.getByRole('status').innerText()).replace(/\s+/g, ' ').slice(0, 400) + ' | ' + calls.filter((c) => c.startsWith('apply_shipping_rules')).join(' >> '));
+  log.push('skipped list items: ' + await useBox.getByRole('list', { name: 'Skipped listings' }).getByRole('listitem').count());
+  log.push('coverage shown: ' + await useBox.getByText('Confirmed on eBay: promotional rule on 6 of 30').count());
   await panel.scrollIntoViewIfNeeded();
   await page.screenshot({ path: OUT + '/promo-shipping-done-390.png', fullPage: true });
   log.push('shipping overflow after px: ' + await overflow(page));

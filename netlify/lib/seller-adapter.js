@@ -30,7 +30,7 @@ export async function listActiveListings(ctx) {
   if (!ctx.connected) return DEMO_LISTINGS;
   const { data, error } = await ctx.admin
     .from('ebay_listings')
-    .select('item_id, sku, title, price, quantity_available, image_url, view_url, listing_type, watch_count, start_time, best_offer, promo_rate, sale_id, sale_pct, sale_ends_at')
+    .select('item_id, sku, title, price, quantity_available, image_url, view_url, listing_type, watch_count, start_time, best_offer, promo_rate, sale_id, sale_pct, sale_ends_at, ship_promo, ship_discount_id')
     .eq('user_id', ctx.userId)
     .eq('status', 'Active')
     .order('title');
@@ -47,6 +47,7 @@ export async function listActiveListings(ctx) {
       quantity: r.quantity_available, image: r.image_url, url: r.view_url,
       listingType: r.listing_type, watchers: r.watch_count, startTime: r.start_time, bestOffer: r.best_offer ?? null,
       promoRate: r.promo_rate != null ? Number(r.promo_rate) : null,
+      shipDeal: r.ship_promo === true || !!r.ship_discount_id ? { promo: r.ship_promo === true, rule: r.ship_discount_id || null } : null,
       sale: r.sale_id && r.sale_ends_at && Date.parse(r.sale_ends_at) > Date.now() ? { id: r.sale_id, pct: r.sale_pct, endsAt: r.sale_ends_at } : null,
       market: x?.market_price != null ? { price: Number(x.market_price), source: x.catalog_source, name: x.catalog_name, set: x.catalog_set, number: x.catalog_number, at: x.market_at } : null,
       comp: x?.comp_at ? { low: x.comp_low != null ? Number(x.comp_low) : null, median: x.comp_median != null ? Number(x.comp_median) : null, count: x.comp_count || 0, items: x.comp_items || [], at: x.comp_at } : null,

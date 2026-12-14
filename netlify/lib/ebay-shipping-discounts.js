@@ -201,11 +201,12 @@ export async function shippingGroups({ db, userId }) {
     const p = policyOf(l.raw);
     const type = domesticType(l.raw?.ShippingDetails?.ShippingType);
     const key = p ? `policy:${p.ShippingProfileID}` : `none:${type || 'other'}`;
-    if (!groups.has(key)) groups.set(key, { key, policy_id: p ? String(p.ShippingProfileID) : null, name: policyName(p) || 'No shipping policy', shipping: type, count: 0, min_price: null, max_price: null, item_ids: [], using: {} });
+    if (!groups.has(key)) groups.set(key, { key, policy_id: p ? String(p.ShippingProfileID) : null, name: policyName(p) || 'No shipping policy', shipping: type, count: 0, min_price: null, max_price: null, item_ids: [], using: {}, promo_on: 0, rule_on: 0, checked: 0 });
     const g = groups.get(key);
     g.count += 1; g.item_ids.push(String(l.item_id));
     const price = Number(l.price);
     if (Number.isFinite(price)) { g.min_price = g.min_price == null ? price : Math.min(g.min_price, price); g.max_price = g.max_price == null ? price : Math.max(g.max_price, price); }
+    if (l.ship_checked_at) { g.checked += 1; if (l.ship_promo) g.promo_on += 1; if (l.ship_discount_id) g.rule_on += 1; }
     const u = l.ship_checked_at ? `${l.ship_discount_id || 'none'}${l.ship_promo ? '+promo' : ''}` : 'unknown';
     g.using[u] = (g.using[u] || 0) + 1;
   }
@@ -233,93 +234,146 @@ export function buildApplyXml({ itemId, profileId, promo, details = null }) {
   return `<Item><ItemID>${esc(itemId)}</ItemID><ShippingDetails>${keep}${fields}</ShippingDetails></Item>`;
 }
 
-async function getItem(lib, itemId) {
-  const r = await trading(lib, 'GetItem', `<ItemID>${esc(itemId)}</ItemID>`);
+async function getItem(lib, itemId, full = false) {
+  const r = await trading(lib, 'GetItem', `<ItemID>${esc(itemId)}</ItemID>${full ? '<DetailLevel>ReturnAll</DetailLevel>' : ''}`);
   return arr(r.Item)[0] || {};
 }
-const services = (it) => arr(it.ShippingDetails?.ShippingServiceOptions).map((s) => val(s.ShippingService)).join(',');
+// Sorted, so a different order from eBay doesn't count as a change.
+const services = (it) => [...new Set(arr(it.ShippingDetails?.ShippingServiceOptions).map((s) => String(val(s.ShippingService) ?? '')).filter(Boolean))].sort().join(',');
+const policyId = (it) => String(it?.SellerProfiles?.SellerShippingProfile?.ShippingProfileID ?? '');
+const policyLabel = (it) => policyName(it?.SellerProfiles?.SellerShippingProfile) || '';
+const ended = (it) => ['Completed', 'Ended'].includes(String(val(it?.SellingStatus?.ListingStatus) ?? ''));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// eBay refusals that are about the listing itself, not the shipping change: skip it and carry on.
+function skipReason(e) {
+  const codes = e.ebay?.codes || [];
+  if (codes.includes('291') || /revise ended listings/i.test(e.message)) return { reason: 'ended', error: 'This listing has ended on eBay.' };
+  if (codes.includes('21920299') || /VideoID/i.test(e.message)) return { reason: 'video', error: 'eBay won\'t accept any change to this listing because its video isn\'t owned by your eBay account (eBay error 21920299). Remove or replace the video in Seller Hub, then try again.' };
+  return null;
+}
+
+// What, if anything, the change did to the listing's shipping besides the discount fields.
+// Only things CardDesk doesn't send count: a policy listing's services come from its policy,
+// so for those only the policy itself is compared.
+export function shippingDiff(before, after, { onPolicy }) {
+  if (onPolicy) {
+    const b = policyId(before); const a = policyId(after);
+    if (!a) return { field: 'shipping policy', before: policyLabel(before) || b, after: '(none shown)', unknown: true };
+    if (a !== b) return { field: 'shipping policy', before: policyLabel(before) || b, after: policyLabel(after) || a };
+    return null;
+  }
+  const b = services(before); const a = services(after);
+  return a === b ? null : { field: 'shipping services', before: b || '(none)', after: a || '(none)' };
+}
 
 // choice: { flatRuleId?, calcRuleId?, promo? }  ruleId 'none' removes the rule from the listing.
 async function applyOne(lib, row, choice) {
   const id = String(row.item_id);
+  const title = row.title || null;
   const type = domesticType(row.raw?.ShippingDetails?.ShippingType);
   const want = type === 'flat' ? choice.flatRuleId : type === 'calculated' ? choice.calcRuleId : undefined;
   if (want === undefined && choice.promo === undefined) {
-    return { item_id: id, ok: false, skipped: true, error: type ? `Uses ${type} shipping; choose a ${type === 'flat' ? 'flat-rate' : 'calculated'} rule for it.` : 'This listing has no flat or calculated shipping.' };
+    return { item_id: id, title, ok: false, skipped: true, reason: 'type', error: type ? `Uses ${type} shipping; choose a ${type === 'flat' ? 'flat-rate' : 'calculated'} rule for it.` : 'This listing has no flat or calculated shipping.' };
   }
   const profileId = want === undefined ? undefined : want === 'none' || want === null || want === '' ? '0' : String(want);
-  const policy = policyOf(row.raw);
   const before = await getItem(lib, id);
-  const beforePolicy = String(before.SellerProfiles?.SellerShippingProfile?.ShippingProfileID ?? policy?.ShippingProfileID ?? '');
+  if (ended(before)) return { item_id: id, title, ok: false, skipped: true, reason: 'ended', error: 'This listing has ended on eBay.' };
+  const onPolicy = !!(policyId(before) || policyOf(row.raw)?.ShippingProfileID);
+  if (onPolicy && !policyId(before)) before.SellerProfiles = { SellerShippingProfile: policyOf(row.raw) };
   const call = row.listing_type && row.listing_type !== 'FixedPriceItem' ? 'ReviseItem' : 'ReviseFixedPriceItem';
-  await trading(lib, call, buildApplyXml({ itemId: id, profileId, promo: choice.promo, details: beforePolicy ? null : before.ShippingDetails }));
-  const after = await getItem(lib, id);
-  const sd = after.ShippingDetails || {};
-  const afterPolicy = String(after.SellerProfiles?.SellerShippingProfile?.ShippingProfileID ?? '');
-  if (afterPolicy !== beforePolicy || services(after) !== services(before)) {
-    return { item_id: id, ok: false, alarm: true, error: 'The listing\'s shipping looks different after the change. Check it on eBay.', before: { policy: beforePolicy, services: services(before) }, after: { policy: afterPolicy, services: services(after) } };
+  await trading(lib, call, buildApplyXml({ itemId: id, profileId, promo: choice.promo, details: onPolicy ? null : before.ShippingDetails }));
+  let after = await getItem(lib, id);
+  let diff = shippingDiff(before, after, { onPolicy });
+  if (diff) {
+    // Read once more, in full, before believing it: eBay's first read-back isn't always complete.
+    await wait(lib.recheckMs ?? 1500);
+    after = await getItem(lib, id, true);
+    diff = shippingDiff(before, after, { onPolicy });
   }
+  if (diff) {
+    console.error('shipping apply: listing looks different', JSON.stringify({ item_id: id, ...diff }));
+    if (diff.unknown) {
+      return { item_id: id, title, ok: false, skipped: true, reason: 'unconfirmed', error: 'eBay didn\'t show this listing\'s shipping policy after the change, so CardDesk couldn\'t confirm it. Check it on eBay.', ...diff };
+    }
+    return { item_id: id, title, ok: false, skipped: true, alarm: true, reason: 'changed', error: `eBay shows a different ${diff.field} after the change: "${diff.before}" → "${diff.after}". Check it on eBay.`, ...diff };
+  }
+  const sd = after.ShippingDetails || {};
   const nowId = String(val(sd.ShippingDiscountProfileID) ?? '0') || '0';
   const nowPromo = String(val(sd.PromotionalShippingDiscount)) === 'true';
   const stuck = (profileId === undefined || nowId === profileId) && (choice.promo === undefined || nowPromo === !!choice.promo);
-  return { item_id: id, ok: stuck, discount_id: nowId === '0' ? null : nowId, promo: nowPromo, on_policy: !!beforePolicy,
-    ...(stuck ? {} : { error: beforePolicy ? 'eBay kept the shipping policy\'s setting.' : 'eBay didn\'t keep the change.', policy_ignored: !!beforePolicy }) };
+  return { item_id: id, title, ok: stuck, discount_id: nowId === '0' ? null : nowId, promo: nowPromo, on_policy: onPolicy,
+    ...(stuck ? {} : { error: onPolicy ? 'eBay kept the shipping policy\'s setting.' : 'eBay didn\'t keep the change.', policy_ignored: onPolicy }) };
 }
 
 export const POLICY_NOTE = 'eBay kept the shipping policy\'s own setting for these listings. In Seller Hub open Account → Business policies, edit that shipping policy, tick "Apply shipping discount" (and "promotional shipping rule" if you use one), and save: every listing on the policy then uses your rules.';
+export const MAX_ALARMS = 3;        // real shipping changes in one request before stopping everything
+const BUDGET_MS = 18000;            // stop starting new listings after this, well inside the 30 s limit
+const PROBE = 3;                    // listings tried one at a time before going 4 at a time
 
 export async function applyShippingRules(lib, { itemIds = [], flatRuleId, calcRuleId, promo } = {}) {
+  const started = Date.now();
+  const budget = lib.budgetMs ?? BUDGET_MS;
   const ids = [...new Set(itemIds.map(String))];
   if (!ids.length) throw bad('Choose at least one listing.');
   if (flatRuleId === undefined && calcRuleId === undefined && promo === undefined) throw bad('Choose a rule (or "none") for flat-rate or calculated shipping, or turn the promotional rule on or off.');
   const batch = ids.slice(0, MAX_APPLY);
-  const remaining = ids.slice(MAX_APPLY);
   if (promo === true || (flatRuleId && flatRuleId !== 'none') || (calcRuleId && calcRuleId !== 'none')) {
     const rules = await getShippingRules(lib);
     if (promo === true && !rules.promo) throw bad('There\'s no promotional shipping rule yet. Make one first.');
     if (flatRuleId && flatRuleId !== 'none' && !rules.flat.some((r) => r.id === String(flatRuleId))) throw bad('That flat-rate rule isn\'t on your eBay account. Refresh the rules.');
     if (calcRuleId && calcRuleId !== 'none' && !rules.calculated.some((r) => r.id === String(calcRuleId))) throw bad('That calculated rule isn\'t on your eBay account. Refresh the rules.');
   }
-  const { data, error } = await lib.db.from('ebay_listings').select('item_id, listing_type, raw').eq('user_id', lib.userId).in('item_id', batch);
+  const { data, error } = await lib.db.from('ebay_listings').select('item_id, title, status, listing_type, raw').eq('user_id', lib.userId).in('item_id', batch);
   if (error) throw error;
   const rows = new Map((data || []).map((r) => [String(r.item_id), r]));
   const choice = { flatRuleId, calcRuleId, promo };
   const results = [];
   const run = async (id) => {
     const row = rows.get(id);
-    if (!row) return { item_id: id, ok: false, error: 'Not one of your live listings.' };
-    try { return await applyOne(lib, row, choice); } catch (e) { if (e.status === 409) throw e; return { item_id: id, ok: false, error: e.message }; }
+    if (!row) return { item_id: id, ok: false, skipped: true, reason: 'unknown', error: 'Not one of your listings in CardDesk. Refresh your listings.' };
+    if (row.status && row.status !== 'Active') return { item_id: id, title: row.title, ok: false, skipped: true, reason: 'ended', error: 'This listing has ended on eBay.' };
+    try { return await applyOne(lib, row, choice); } catch (e) {
+      if (e.status === 409) throw e;
+      const s = skipReason(e);
+      return { item_id: id, title: row.title, ok: false, ...(s ? { skipped: true, ...s } : { error: e.message }) };
+    }
   };
-  // One at a time until a listing really changes: if eBay ignores the change or the shipping
-  // looks different afterwards, stop there before touching the rest.
+  const outOfTime = () => Date.now() - started > budget;
   let stop = null;
   let i = 0;
-  while (i < batch.length) {
+  // A few one at a time: if eBay keeps the policy's own setting, stop before touching the rest.
+  while (i < batch.length && i < PROBE && !outOfTime()) {
     const r = await run(batch[i++]);
     results.push(r);
-    if (r.alarm) { stop = 'alarm'; break; }
     if (r.policy_ignored) { stop = 'policy'; break; }
     if (r.ok) break;
   }
-  if (!stop) {
-    const rest = batch.slice(i);
-    for (let k = 0; k < rest.length; k += 4) {
-      const part = await Promise.all(rest.slice(k, k + 4).map(run));
-      results.push(...part);
-      if (part.some((r) => r.alarm)) { stop = 'alarm'; break; }
-    }
+  while (!stop && i < batch.length && !outOfTime()) {
+    const part = await Promise.all(batch.slice(i, i + 4).map(run));
+    i += part.length;
+    results.push(...part);
+    if (results.filter((r) => r.alarm).length >= MAX_ALARMS) stop = 'alarm';
   }
   const done = results.filter((r) => r.ok);
   const now = new Date().toISOString();
   for (const r of done) {
     await lib.db.from('ebay_listings').update({ ship_discount_id: r.discount_id, ship_promo: r.promo, ship_checked_at: now }).eq('user_id', lib.userId).eq('item_id', r.item_id);
   }
-  const untried = batch.filter((id) => !results.some((r) => r.item_id === id));
+  const gone = results.filter((r) => r.reason === 'ended').map((r) => r.item_id);
+  if (gone.length) await lib.db.from('ebay_listings').update({ status: 'Ended' }).eq('user_id', lib.userId).in('item_id', gone);
+  const untried = batch.slice(i);
+  const skipped = results.filter((r) => !r.ok).map(({ item_id, title, reason, error: why, field, before, after }) => ({ item_id, title, reason: reason || 'error', error: why, ...(field ? { field, before, after } : {}) }));
   return {
-    changed: done.length, results,
-    remaining: stop ? [] : remaining, not_tried: untried,
+    changed: done.length,
+    changed_listings: done.map((r) => ({ item_id: r.item_id, title: r.title })),
+    skipped,
+    results,
+    // What's left for the next call (the screen and the AI connector carry on with it).
+    remaining: stop ? [] : [...untried, ...ids.slice(MAX_APPLY)],
+    not_tried: stop ? untried : [],
     ...(stop === 'policy' ? { stopped: 'policy', note: POLICY_NOTE } : {}),
-    ...(stop === 'alarm' ? { stopped: 'alarm', note: 'Stopped: a listing\'s shipping looked different after the change. Nothing else was changed. Check that listing on eBay.' } : {}),
+    ...(stop === 'alarm' ? { stopped: 'alarm', note: `Stopped: ${MAX_ALARMS} listings showed a different shipping policy or services after the change, so nothing else was changed. They're listed below; check them on eBay.` } : {}),
     ...(!stop && results.some((r) => r.policy_ignored) ? { note: POLICY_NOTE } : {}),
   };
 }
