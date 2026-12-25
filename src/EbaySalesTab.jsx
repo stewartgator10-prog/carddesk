@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { RefreshCw, Loader, Check, X, Link2 } from 'lucide-react';
 import { supabase } from './lib/supabase.js';
 import { summarizePnl } from '../netlify/lib/pnl.js';
+import { askValue } from './lib/dialog.jsx';
 
 const RANGES = [
   { key: '30', label: '30 days', days: 30 },
@@ -64,7 +65,7 @@ export default function EbaySalesTab() {
       body: JSON.stringify(body || {}),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { data });
     return data;
   }
 
@@ -76,6 +77,23 @@ export default function EbaySalesTab() {
       await load();
     } catch (e) { setMsg({ type: 'error', text: e.message }); }
     setSyncing(false);
+  }
+
+  // The card that sold isn't in inventory (deleted by mistake): add it back, sold and linked to this sale.
+  // Its cost comes from the Snap card that listed it; when there's none, the seller types it.
+  async function restore(line) {
+    try {
+      let r;
+      try { r = await call('/api/ebay-order-match', { line_item_id: line.line_item_id, action: 'restore' }); } catch (e) {
+        if (!e.data?.need_cost) throw e;
+        const cost = await askValue(`What did you pay for "${line.title}"? CardDesk adds it back as sold on this sale, so its profit counts again.`,
+          { title: 'Add the card back', confirmLabel: 'Add it back', placeholder: 'Cost in dollars, e.g. 13.50', inputMode: 'decimal' });
+        if (cost == null || String(cost).trim() === '') return;
+        r = await call('/api/ebay-order-match', { line_item_id: line.line_item_id, action: 'restore', cost_basis: Number(String(cost).replace(/[$,\s]/g, '')) });
+      }
+      setMsg({ type: 'ok', text: `Added "${line.title}" back as sold, with a cost of ${fmt(r.cost_basis)}${r.from_snap ? ' from its Snap card' : ''}.` });
+      await load();
+    } catch (e) { setMsg({ type: 'error', text: e.message }); }
   }
 
   async function act(line, action, inventory_id) {
@@ -139,7 +157,7 @@ export default function EbaySalesTab() {
         <div className="bg-card" style={{ padding: 0, marginBottom: 16, borderColor: 'var(--warn)' }}>
           <div style={{ padding: '14px 24px', borderBottom: '1px solid var(--line)' }}>
             <h2 className="display-font" style={{ fontSize: '1.2rem', margin: 0 }}>MATCH TO INVENTORY · {toReview.length}</h2>
-            <div className="ink-dim" style={{ fontSize: '0.75rem' }}>These sales couldn't be matched by eBay item ID or SKU. Pick the card you sold so profit uses its cost.</div>
+            <div className="ink-dim" style={{ fontSize: '0.75rem' }}>These sales couldn't be matched by eBay item ID or SKU. Pick the card you sold so profit uses its cost, or tap Add card back if the card is no longer in inventory.</div>
           </div>
           {toReview.map((r) => {
             const chosen = pick[r.line_item_id] ?? r.inventory_id ?? '';
@@ -152,8 +170,9 @@ export default function EbaySalesTab() {
                   {r.match_status === 'suggested' && r.inventory_id && !inventory.some((i) => i.id === r.inventory_id) && <option value={r.inventory_id}>Suggested card</option>}
                   {inventory.map((i) => <option key={i.id} value={i.id}>{i.card_name}{i.set_name ? ` · ${i.set_name}` : ''}{i.condition ? ` · ${i.condition}` : ''} ({fmt(N(i.cost_basis))}){r.inventory_id === i.id ? ' ★ suggested' : ''}</option>)}
                 </select>
-                <div style={{ display: 'flex', gap: 6 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <button className="btn-ghost" disabled={!chosen} onClick={() => act(r, 'confirm', chosen)} style={{ padding: '6px 10px', fontSize: '0.7rem', display: 'inline-flex', gap: 4, alignItems: 'center' }}><Check size={12} /> Mark sold</button>
+                  <button className="btn-ghost" onClick={() => restore(r)} title="The card isn't in my inventory any more: add it back as sold on this sale" style={{ padding: '6px 10px', fontSize: '0.7rem' }}>Add card back</button>
                   <button className="btn-ghost" onClick={() => act(r, 'ignore')} title="This sale isn't in my inventory" style={{ padding: '6px 10px', fontSize: '0.7rem' }}><X size={12} /></button>
                 </div>
               </div>

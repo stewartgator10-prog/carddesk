@@ -3,6 +3,7 @@
 // stores them, auto-marks matching inventory as sold and recomputes per-line P&L.
 // Used by POST /api/ebay-sync-orders (the seller's button) and by the scheduled sale check for
 // sellers with a card on two marketplaces. `fetchImpl` is injectable so tests never reach eBay.
+import crypto from 'node:crypto';
 import { normalizeOrder, normalizeTransaction, computeLinePnl, matchLinesToInventory } from './pnl.js';
 
 const FULFILLMENT = 'https://api.ebay.com/sell/fulfillment/v1/order';
@@ -106,6 +107,18 @@ export async function recompute(db, userId, orderIds) {
     }
   }
 
+  // ---- matched to a card that no longer exists (its inventory row was deleted) ----
+  // The link went to null with the row, but the line kept its auto/confirmed status, so it was never
+  // matched again and never shown for review. Back to unmatched: it's matched again if the card is
+  // there, or shown under "Match to inventory", where the card can be added back.
+  let orphaned = 0;
+  for (const l of allLines) {
+    if (!l.inventory_id && ['auto', 'confirmed'].includes(l.match_status)) {
+      Object.assign(l, { match_status: 'unmatched', match_method: null, match_confidence: null });
+      orphaned++;
+    }
+  }
+
   // ---- match unmatched, non-cancelled lines to inventory ----
   const candidates = allLines
     .filter((l) => l.match_status === 'unmatched' && orderById.get(l.order_id)?.cancel_state !== 'CANCELED')
@@ -148,7 +161,7 @@ export async function recompute(db, userId, orderIds) {
     };
   });
   for (const c of chunk(updates, 200)) await must(db.from('ebay_order_lines').upsert(c, { onConflict: 'user_id,line_item_id' }));
-  return { autoMarkedSold, suggested, restocked };
+  return { autoMarkedSold, suggested, restocked, ...(orphaned ? { orphaned } : {}) };
 }
 
 export async function markInventorySold(db, userId, inventoryId, line, order) {
@@ -170,3 +183,46 @@ export async function releaseInventory(db, userId, inventoryId, lineItemId) {
   }).eq('user_id', userId).eq('id', inventoryId).eq('ebay_order_line_id', lineItemId));
 }
 
+// ---- adding a sold card back ----
+// A sale whose card isn't in inventory (deleted by mistake, or sold before CardDesk tracked it) gets
+// its card back: a Sold inventory row linked to the sale, so profit uses its cost again. Details and
+// cost come from the Snap card that listed it when there is one (same eBay item or SKU); a cost the
+// seller types wins. Refuses when a card is already linked to the sale or to the listing, so it never
+// makes a second copy.
+const GAME_NAMES = { pokemon: 'Pokémon', mtg: 'MTG', yugioh: 'Yu-Gi-Oh!', lorcana: 'Lorcana', onepiece: 'One Piece' };
+const bad = (message, status = 400, extra = {}) => Object.assign(new Error(message), { status, ...extra });
+
+export async function restoreSoldCard(db, userId, line, { costBasis, cardName } = {}, newId = () => crypto.randomUUID()) {
+  if (line.inventory_id) throw bad('This sale is already linked to a card.', 409);
+  const linked = await must(db.from('inventory').select('id').eq('user_id', userId).eq('ebay_order_line_id', line.line_item_id));
+  if (linked.length) throw bad('A card is already linked to this sale.', 409);
+  if (line.legacy_item_id) {
+    const same = await must(db.from('inventory').select('id, status').eq('user_id', userId).eq('ebay_item_id', String(line.legacy_item_id)));
+    if (same.length) throw bad('A card for this eBay listing is already in inventory. Pick it from the list instead.', 409, { inventory_id: same[0].id });
+  }
+  let snap = null;
+  if (line.legacy_item_id) snap = (await must(db.from('snap_items').select('*').eq('user_id', userId).eq('ebay_item_id', String(line.legacy_item_id))))[0] || null;
+  if (!snap && line.sku) snap = (await must(db.from('snap_items').select('*').eq('user_id', userId).eq('sku', line.sku)))[0] || null;
+  const typed = costBasis === '' || costBasis == null ? null : Math.round(Number(costBasis) * 100) / 100;
+  if (typed != null && !(typed >= 0 && typed < 1000000)) throw bad('The cost must be a number of dollars.');
+  const cost = typed ?? (snap?.cost_basis != null ? Number(snap.cost_basis) : null);
+  if (cost == null) throw bad('What did you pay for this card? Enter its cost to add it back.', 400, { need_cost: true });
+  const order = await must(db.from('ebay_orders').select('created_at_ebay').eq('user_id', userId).eq('order_id', line.order_id).maybeSingle());
+  const now = new Date().toISOString();
+  const id = newId();
+  await must(db.from('inventory').insert({
+    id, user_id: userId,
+    card_name: String(cardName || snap?.title || line.title || 'Card').slice(0, 300),
+    game: snap ? (snap.game === 'other' ? (snap.extraction?.game_name || 'Other') : (GAME_NAMES[snap.game] || 'Pokémon')) : null,
+    set_name: snap?.catalog_set || snap?.set_name || null, condition: snap?.condition || null,
+    ebay_item_id: line.legacy_item_id ? String(line.legacy_item_id) : null, sku: line.sku || snap?.sku || null,
+    acquired_at: (snap?.listed_at || snap?.created_at || order?.created_at_ebay || now).slice(0, 10),
+    cost_basis: cost, cost_source: typed != null ? 'entered' : (snap?.cost_source || 'entered'), purchase_id: snap?.purchase_id || null,
+    current_fmv: Number(line.item_price) || null, status: 'In Stock',
+  }));
+  await markInventorySold(db, userId, id, line, order);
+  await must(db.from('ebay_order_lines').update({ inventory_id: id, match_status: 'confirmed', match_method: 'manual', match_confidence: null })
+    .eq('user_id', userId).eq('line_item_id', line.line_item_id));
+  await recompute(db, userId, [line.order_id]);
+  return { inventory_id: id, cost_basis: cost, from_snap: !!snap && typed == null };
+}
