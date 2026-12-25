@@ -120,6 +120,16 @@ export function buildServer(ctx) {
     inputSchema: { days: z.number().int().min(1).max(3650).optional() }, annotations: READ,
   }, run('profit_report', (c, a) => tools.profitReport(c, a)));
 
+  server.registerTool('ebay_call_limits', {
+    title: 'eBay call limits',
+    description: 'eBay\'s daily call limits for this app and seller (Developer Analytics API), per call name, with what is used and when it resets, next to what a selling day needs (new_listings, price_changes, buy2_listings; default 13 new listings). Use it before a big day or after eBay error 518. Read-only.',
+    inputSchema: {
+      new_listings: z.number().int().min(0).max(1000).optional(),
+      price_changes: z.number().int().min(0).max(5000).optional(),
+      buy2_listings: z.number().int().min(0).max(5000).optional(),
+    }, annotations: READ,
+  }, run('ebay_call_limits', (c, a) => tools.ebayCallLimits(c, a)));
+
   server.registerTool('collection_summary', {
     title: 'Collection summary',
     description: 'The seller\'s personal collection (cards held, not for sale): total value, value when added, what was paid, the default alert %, and every card that is ready to review for listing because it hit its target price or growth %. Read-only.',

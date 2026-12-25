@@ -10,6 +10,8 @@ import { monthStart, MODEL_LABELS } from './ai-usage.js';
 import { sendToSnap, recheckAlerts } from './collection.js';
 import { setBestOffer, revisePrices } from './trading-price.js';
 import { recordPriceChanges } from './seller-adapter.js';
+import { readRateLimits, dailyCallPlan, headroom } from './ebay-quota.js';
+import { getAppToken } from './ebay-browse.js';
 import { autoCrop, undoEdit, setPhotoOrder, pushPhotosToEbay, photosOutOfDate } from './snap-photos.js';
 import { validateChanges, checkAgainstListings } from '../functions/seller-reprice.js';
 import { promoteListings, unpromoteListings, startSale, endSale, listSales } from './ebay-promotions.js';
@@ -562,4 +564,19 @@ export async function editPhotos({ db, userId, settings, getToken, deps = {} }, 
     return view(await wrapErr(async () => pushPhotosToEbay({ db, userId, token: await getToken(), item, ...(deps.call ? { call: deps.call } : {}), ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) })));
   }
   throw toolError('action must be auto_fix, undo, set_order or update_ebay.');
+}
+
+// ---------- eBay call limits (read-only) ----------
+export async function ebayCallLimits({ getToken, deps = {} }, { new_listings, price_changes, buy2_listings } = {}) {
+  const plan = dailyCallPlan({
+    ...(new_listings != null ? { newListings: new_listings } : {}),
+    ...(price_changes != null ? { priceChanges: price_changes } : {}),
+    ...(buy2_listings != null ? { buy2Listings: buy2_listings } : {}),
+  });
+  let appToken = null; let userToken = null;
+  try { appToken = await (deps.getAppToken || getAppToken)(); } catch { /* app limits unavailable */ }
+  try { userToken = await getToken(); } catch { /* seller limits unavailable */ }
+  const limits = await readRateLimits({ appToken, userToken, fetchImpl: deps.fetchImpl || fetch });
+  return { plan, headroom: headroom(limits, plan), limits,
+    note: 'limit and remaining are eBay\'s own numbers per call name for the current window; resets_at is when the window starts again. need_per_day is CardDesk\'s estimate for the day described.' };
 }

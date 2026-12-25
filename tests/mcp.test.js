@@ -44,7 +44,7 @@ test('MCP protocol: initialize, list tools with safety hints, call a tool', asyn
 
   const list = await (await handleMcp(rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }), { authenticate, db })).json();
   const byName = Object.fromEntries(list.result.tools.map((t) => [t.name, t]));
-  assert.deepEqual(Object.keys(byName).sort(), ['ai_fee_report', 'apply_shipping_rules', 'approve_cards', 'change_listing_prices', 'change_promotion', 'check_cards', 'collection_summary', 'create_promotion', 'discard_cards', 'edit_card_photos', 'end_sale', 'find_watched_listings', 'list_cards', 'list_collection',
+  assert.deepEqual(Object.keys(byName).sort(), ['ai_fee_report', 'apply_shipping_rules', 'approve_cards', 'change_listing_prices', 'change_promotion', 'check_cards', 'collection_summary', 'create_promotion', 'discard_cards', 'ebay_call_limits', 'edit_card_photos', 'end_sale', 'find_watched_listings', 'list_cards', 'list_collection',
     'list_listings', 'list_promotions', 'list_sales', 'list_shipping_rules', 'profit_report', 'promote_listings', 'promotion_results', 'publish_cards', 'queue_summary', 'reprice_cards', 'send_collection_to_listing', 'send_watcher_offers', 'set_best_offer', 'set_shipping_rule', 'start_sale', 'update_cards', 'update_collection']);
   for (const live of ['set_best_offer', 'change_listing_prices', 'promote_listings', 'start_sale', 'end_sale', 'send_watcher_offers', 'change_promotion']) {
     assert.equal(byName[live].annotations.openWorldHint, true);
