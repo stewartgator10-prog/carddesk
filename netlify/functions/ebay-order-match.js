@@ -1,13 +1,15 @@
 // netlify/functions/ebay-order-match.js
 // POST /api/ebay-order-match
-// body: { line_item_id, action: 'confirm' | 'ignore' | 'unlink', inventory_id? }
+// body: { line_item_id, action: 'confirm' | 'ignore' | 'unlink' | 'restore', inventory_id?, cost_basis? }
 //  confirm: link the line to inventory_id (or its current suggestion) and mark that card sold
 //  ignore:  this sale has no inventory row (e.g. supplies), stop suggesting
 //  unlink:  undo a match and put the card back in stock
+//  restore: the sold card isn't in inventory (deleted by mistake): add it back, sold and linked to this
+//           sale, with its cost from the Snap card that listed it or cost_basis
 
 import { requireUser } from '../lib/auth.js';
 import { getSupabaseAdmin } from '../lib/ebay-seller.js';
-import { recompute, markInventorySold, releaseInventory } from '../lib/ebay-orders.js';
+import { recompute, markInventorySold, releaseInventory, restoreSoldCard } from '../lib/ebay-orders.js';
 import { requireFeature } from '../lib/billing.js';
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -20,12 +22,21 @@ export default async (req) => {
   const db = getSupabaseAdmin();
 
   { const no = await requireFeature(db, userId, 'profit'); if (no) return no; }
-  const { line_item_id, action, inventory_id } = (await req.json().catch(() => null)) || {};
-  if (!line_item_id || !['confirm', 'ignore', 'unlink'].includes(action)) return json({ error: 'line_item_id and a valid action are required' }, 400);
+  const { line_item_id, action, inventory_id, cost_basis } = (await req.json().catch(() => null)) || {};
+  if (!line_item_id || !['confirm', 'ignore', 'unlink', 'restore'].includes(action)) return json({ error: 'line_item_id and a valid action are required' }, 400);
 
   const { data: line, error } = await db.from('ebay_order_lines').select('*').eq('user_id', userId).eq('line_item_id', line_item_id).maybeSingle();
   if (error) return json({ error: error.message }, 500);
   if (!line) return json({ error: 'Sale not found' }, 404);
+
+  if (action === 'restore') {
+    try {
+      const r = await restoreSoldCard(db, userId, line, { costBasis: cost_basis });
+      return json({ ok: true, ...r });
+    } catch (err) {
+      return json({ error: err.message, ...(err.need_cost ? { need_cost: true } : {}), ...(err.inventory_id ? { inventory_id: err.inventory_id } : {}) }, err.status || 500);
+    }
+  }
 
   try {
     if (action === 'confirm') {

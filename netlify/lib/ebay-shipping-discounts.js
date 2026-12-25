@@ -253,6 +253,22 @@ function skipReason(e) {
   return null;
 }
 
+// A policy's name without its id and handling time: "Calculated: US_eBayStandardEnvelope , 3 busine (275074476018)"
+// and "Calculated: US_eBayStandardEnvelope , 1 busine (286492499018)" are the same shipping, posted on
+// a different day. eBay moves listings between such policies on its own when a listing's handling time
+// doesn't match its policy (new listings go out with a 1-day handling time), so the move isn't a change
+// the seller has to check.
+export function policyFamily(name) {
+  return String(name || '').replace(/\s*\(\d+\)\s*$/, '')
+    .replace(/\s*,?\s*(\d+|same)\s*(-|\s)?\s*(busi\w*|day\w*)(\s+days?)?/ig, '')
+    .replace(/\s+/g, ' ').trim().toLowerCase();
+}
+export function handlingFlip(before, after) {
+  const b = before?.SellerProfiles?.SellerShippingProfile; const a = after?.SellerProfiles?.SellerShippingProfile;
+  const fb = policyFamily(b?.ShippingProfileName); const fa = policyFamily(a?.ShippingProfileName);
+  return !!(fb && fa && fb === fa);
+}
+
 // What, if anything, the change did to the listing's shipping besides the discount fields.
 // Only things CardDesk doesn't send count: a policy listing's services come from its policy,
 // so for those only the policy itself is compared.
@@ -260,7 +276,7 @@ export function shippingDiff(before, after, { onPolicy }) {
   if (onPolicy) {
     const b = policyId(before); const a = policyId(after);
     if (!a) return { field: 'shipping policy', before: policyLabel(before) || b, after: '(none shown)', unknown: true };
-    if (a !== b) return { field: 'shipping policy', before: policyLabel(before) || b, after: policyLabel(after) || a };
+    if (a !== b) return { field: 'shipping policy', before: policyLabel(before) || b, after: policyLabel(after) || a, ...(handlingFlip(before, after) ? { benign: true } : {}) };
     return null;
   }
   const b = services(before); const a = services(after);
@@ -277,13 +293,15 @@ async function applyOne(lib, row, choice) {
     return { item_id: id, title, ok: false, skipped: true, reason: 'type', error: type ? `Uses ${type} shipping; choose a ${type === 'flat' ? 'flat-rate' : 'calculated'} rule for it.` : 'This listing has no flat or calculated shipping.' };
   }
   const profileId = want === undefined ? undefined : want === 'none' || want === null || want === '' ? '0' : String(want);
-  const before = await getItem(lib, id);
+  // Read in full, so the policy compared against is eBay's own, not CardDesk's stored copy (which can be
+  // days old: eBay moves listings to a policy with another handling time by itself).
+  const before = await getItem(lib, id, true);
   if (ended(before)) return { item_id: id, title, ok: false, skipped: true, reason: 'ended', error: 'This listing has ended on eBay.' };
   const onPolicy = !!(policyId(before) || policyOf(row.raw)?.ShippingProfileID);
   if (onPolicy && !policyId(before)) before.SellerProfiles = { SellerShippingProfile: policyOf(row.raw) };
   const call = row.listing_type && row.listing_type !== 'FixedPriceItem' ? 'ReviseItem' : 'ReviseFixedPriceItem';
   await trading(lib, call, buildApplyXml({ itemId: id, profileId, promo: choice.promo, details: onPolicy ? null : before.ShippingDetails }));
-  let after = await getItem(lib, id);
+  let after = await getItem(lib, id, true);
   let diff = shippingDiff(before, after, { onPolicy });
   if (diff) {
     // Read once more, in full, before believing it: eBay's first read-back isn't always complete.
@@ -291,6 +309,9 @@ async function applyOne(lib, row, choice) {
     after = await getItem(lib, id, true);
     diff = shippingDiff(before, after, { onPolicy });
   }
+  // The same shipping under another handling time: not a change to stop for.
+  const flip = diff?.benign ? { policy_flip: { before: diff.before, after: diff.after } } : {};
+  if (diff?.benign) diff = null;
   if (diff) {
     console.error('shipping apply: listing looks different', JSON.stringify({ item_id: id, ...diff }));
     if (diff.unknown) {
@@ -302,7 +323,8 @@ async function applyOne(lib, row, choice) {
   const nowId = String(val(sd.ShippingDiscountProfileID) ?? '0') || '0';
   const nowPromo = String(val(sd.PromotionalShippingDiscount)) === 'true';
   const stuck = (profileId === undefined || nowId === profileId) && (choice.promo === undefined || nowPromo === !!choice.promo);
-  return { item_id: id, title, ok: stuck, discount_id: nowId === '0' ? null : nowId, promo: nowPromo, on_policy: onPolicy,
+  return { item_id: id, title, ok: stuck, discount_id: nowId === '0' ? null : nowId, promo: nowPromo, on_policy: onPolicy, ...flip,
+    read_back: { SellerProfiles: after.SellerProfiles || null, ShippingDetails: after.ShippingDetails || null },
     ...(stuck ? {} : { error: onPolicy ? 'eBay kept the shipping policy\'s setting.' : 'eBay didn\'t keep the change.', policy_ignored: onPolicy }) };
 }
 
@@ -357,11 +379,16 @@ export async function applyShippingRules(lib, { itemIds = [], flatRuleId, calcRu
   }
   const done = results.filter((r) => r.ok);
   const now = new Date().toISOString();
-  for (const r of done) {
-    await lib.db.from('ebay_listings').update({ ship_discount_id: r.discount_id, ship_promo: r.promo, ship_checked_at: now }).eq('user_id', lib.userId).eq('item_id', r.item_id);
+  // Store what eBay shows now, so the groups (by shipping policy) match eBay on the next pass.
+  for (const r of results.filter((x) => x.read_back)) {
+    const old = rows.get(r.item_id)?.raw || {};
+    const raw = { ...old, ...(r.read_back.SellerProfiles ? { SellerProfiles: r.read_back.SellerProfiles } : {}), ...(r.read_back.ShippingDetails ? { ShippingDetails: { ...(old.ShippingDetails || {}), ...r.read_back.ShippingDetails } } : {}) };
+    await lib.db.from('ebay_listings').update({ raw, ...(r.ok ? { ship_discount_id: r.discount_id, ship_promo: r.promo, ship_checked_at: now } : {}) }).eq('user_id', lib.userId).eq('item_id', r.item_id);
+    delete r.read_back;
   }
   const gone = results.filter((r) => r.reason === 'ended').map((r) => r.item_id);
   if (gone.length) await lib.db.from('ebay_listings').update({ status: 'Ended' }).eq('user_id', lib.userId).in('item_id', gone);
+  const flips = results.filter((r) => r.policy_flip);
   const untried = batch.slice(i);
   const skipped = results.filter((r) => !r.ok).map(({ item_id, title, reason, error: why, field, before, after }) => ({ item_id, title, reason: reason || 'error', error: why, ...(field ? { field, before, after } : {}) }));
   return {
@@ -375,5 +402,7 @@ export async function applyShippingRules(lib, { itemIds = [], flatRuleId, calcRu
     ...(stop === 'policy' ? { stopped: 'policy', note: POLICY_NOTE } : {}),
     ...(stop === 'alarm' ? { stopped: 'alarm', note: `Stopped: ${MAX_ALARMS} listings showed a different shipping policy or services after the change, so nothing else was changed. They're listed below; check them on eBay.` } : {}),
     ...(!stop && results.some((r) => r.policy_ignored) ? { note: POLICY_NOTE } : {}),
+    ...(flips.length ? { handling_moves: flips.map((r) => ({ item_id: r.item_id, before: r.policy_flip.before, after: r.policy_flip.after })),
+      handling_note: `eBay moved ${flips.length} listing${flips.length === 1 ? '' : 's'} to the same shipping with another handling time (for example 3 business days to 1). That's eBay matching the listing's handling time, not a shipping change; the rule was applied.` } : {}),
   };
 }
