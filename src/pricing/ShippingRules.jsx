@@ -95,7 +95,7 @@ export default function ShippingRules({ selected, demo, notify }) {
       { title: 'Combined shipping', confirmLabel: `Apply to ${plural(target.ids.length, 'listing')}` });
     if (!ok) return;
     setBusy('apply'); setLast(null);
-    let ids = target.ids; const changedList = []; const skipped = []; let note = null; let stopped = null; let error = null;
+    let ids = target.ids; const changedList = []; const skipped = []; let note = null; let stopped = null; let error = null; let moves = 0;
     const body = (itemIds) => ({ action: 'apply_shipping_rules', itemIds, flatRuleId: flat || undefined, calcRuleId: calc || undefined, promo: promo ? promo === 'on' : undefined });
     try {
       while (ids.length) {
@@ -104,7 +104,7 @@ export default function ShippingRules({ selected, demo, notify }) {
         try { r = await promoCall(body(ids)); } catch (e) { if (e.status !== 504) throw e; r = await promoCall(body(ids)); }
         changedList.push(...(r.changed_listings || (r.results || []).filter((x) => x.ok)));
         skipped.push(...(r.skipped || (r.results || []).filter((x) => !x.ok)));
-        note = r.note || note; stopped = r.stopped || stopped;
+        note = r.note || note; stopped = r.stopped || stopped; moves += r.handling_moves?.length || 0;
         if (r.stopped || !r.remaining?.length) break;
         ids = r.remaining;
         setBusy(`apply:${changedList.length}`);
@@ -112,7 +112,7 @@ export default function ShippingRules({ selected, demo, notify }) {
     } catch (e) { error = e.status === 504 ? 'eBay was too slow to answer. Everything changed so far is kept; tap Apply again to carry on.' : e.message; }
     finally { setBusy(null); }
     const changed = changedList.length;
-    setLast({ changed, changedList, skipped, note, stopped, error });
+    setLast({ changed, changedList, skipped, note, stopped, error, moves });
     notify(`${demo ? 'Demo: ' : ''}${plural(changed, 'listing')} changed.${skipped.length ? ` ${skipped.length} skipped.` : ''}${error ? ` ${error}` : ''}`);
     if (!demo) load();
   }
@@ -231,6 +231,7 @@ export default function ShippingRules({ selected, demo, notify }) {
               <span><strong>{plural(last.changed, 'listing')} changed</strong>{last.skipped.length ? `, ${last.skipped.length} skipped` : ''}.</span>
               {last.error && <span className="accent-red">Stopped: {last.error}</span>}
               {last.note && <span className={last.stopped === 'alarm' ? 'accent-red' : 'ink-dim'}>{last.note}</span>}
+              {last.moves > 0 && <span className="ink-dim">eBay moved {plural(last.moves, 'listing')} to the same shipping with a different handling time (for example 3 business days to 1). That's eBay matching the handling time, not a shipping change, and the rule was applied.</span>}
               {last.skipped.length > 0 && (
                 <details open={last.skipped.length <= 10}>
                   <summary style={{ cursor: 'pointer' }}>Skipped ({last.skipped.length})</summary>

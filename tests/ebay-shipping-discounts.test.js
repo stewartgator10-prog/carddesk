@@ -21,7 +21,7 @@ const RULES_XML = `<?xml version="1.0"?><GetShippingDiscountProfilesResponse xml
 // moved: ids whose shipping policy really changes after the revise; flaky: ids whose first
 // read-back after the revise leaves out the policy (a full re-read shows it); refuse: id -> [code, message];
 // endedIds: listings eBay reports as ended; services: services in a different order after the revise.
-function fakeEbay({ ignore = false, dropServices = false, policy = true, moved = [], flaky = [], refuse = {}, endedIds = [], reorder = false, delayMs = 0 } = {}) {
+function fakeEbay({ ignore = false, dropServices = false, policy = true, moved = [], flaky = [], refuse = {}, endedIds = [], reorder = false, delayMs = 0, flip = [] } = {}) {
   const items = {};
   const calls = [];
   const item = (id) => (items[id] ||= { discount: '0', promo: false, revised: false, reads: 0 });
@@ -41,7 +41,10 @@ function fakeEbay({ ignore = false, dropServices = false, policy = true, moved =
       if (it.revised) it.reads += 1;
       const pol = moved.includes(id) && it.revised ? '999' : '275074476018';
       const hide = flaky.includes(id) && it.revised && !full;
-      const prof = policy && !hide ? `<SellerProfiles><SellerShippingProfile><ShippingProfileID>${pol}</ShippingProfileID><ShippingProfileName>Policy ${pol} (${pol})</ShippingProfileName></SellerShippingProfile></SellerProfiles>` : '';
+      // flip: after the revise eBay shows the 1-day envelope policy (same shipping, other handling time).
+      const [pid, pname] = flip.includes(id) && it.revised ? ['286492499018', 'Calculated: US_eBayStandardEnvelope , 1 busine (286492499018)']
+        : pol === '275074476018' && flip.length ? [pol, 'Calculated: US_eBayStandardEnvelope , 3 busine (275074476018)'] : [pol, `Policy ${pol} (${pol})`];
+      const prof = policy && !hide ? `<SellerProfiles><SellerShippingProfile><ShippingProfileID>${pid}</ShippingProfileID><ShippingProfileName>${pname}</ShippingProfileName></SellerShippingProfile></SellerProfiles>` : '';
       const status = endedIds.includes(id) ? '<SellingStatus><ListingStatus>Completed</ListingStatus></SellingStatus>' : '<SellingStatus><ListingStatus>Active</ListingStatus></SellingStatus>';
       return ok(`<Item><ItemID>${id}</ItemID>${status}${prof}<ShippingDetails>${services}<ShippingType>Calculated</ShippingType><ShippingDiscountProfileID>${it.discount}</ShippingDiscountProfileID><PromotionalShippingDiscount>${it.promo}</PromotionalShippingDiscount></ShippingDetails></Item>`);
     }
@@ -147,6 +150,33 @@ test('a policy read-back that leaves out the policy is re-read in full, not flag
   const db2 = fakeDb({ ebay_listings: [listing('7')] });
   const r2 = await applyShippingRules(lib(db2, fakeEbay({ dropServices: true })), { itemIds: ['7'], promo: true });
   assert.equal(r2.changed, 1);
+});
+
+test('Buy-2 case: eBay moving listings from the 3-day to the 1-day envelope policy doesn\'t halt the pass; groups follow eBay', async () => {
+  const ids = Array.from({ length: 13 }, (_, k) => String(k + 1));
+  const db = fakeDb({ ebay_listings: ids.map((id) => listing(id)) });
+  const eb = fakeEbay({ flip: ids });
+  const r = await applyShippingRules(lib(db, eb), { itemIds: ids, promo: true });
+  assert.equal(r.stopped, undefined);
+  assert.equal(r.changed, 13);
+  assert.deepEqual(r.skipped, []);
+  assert.equal(r.handling_moves.length, 13);
+  assert.match(r.handling_note, /3 business days to 1/);
+  // Stored as eBay shows it now: one group, on the 1-day policy.
+  const groups = await shippingGroups({ db, userId: U });
+  assert.deepEqual(groups.map((g) => [g.policy_id, g.count, g.promo_on]), [['286492499018', 13, 13]]);
+  // The compare is against eBay's own read before the change, not the stored copy.
+  assert.ok(eb.calls.filter((c) => c.name === 'GetItem').every((c) => /DetailLevel>ReturnAll/.test(c.body)));
+});
+
+test('a stored copy that is out of date doesn\'t count as a change: eBay\'s own read before the change is used', async () => {
+  const stale = { SellerShippingProfile: { ShippingProfileID: '286492855018', ShippingProfileName: 'Calculated: US_eBayStandardEnvelope , 3 busine (286492855018)' } };
+  const ids = ['1', '2', '3', '4'];
+  const db = fakeDb({ ebay_listings: ids.map((id) => listing(id, { raw: { ShippingDetails: { ShippingType: 'Calculated' }, SellerProfiles: stale } })) });
+  const r = await applyShippingRules(lib(db, fakeEbay()), { itemIds: ids, promo: true });
+  assert.equal(r.changed, 4);
+  assert.equal(r.stopped, undefined);
+  assert.equal(r.handling_moves, undefined);
 });
 
 test('stops everything after 3 listings really change, and services are still compared without a policy', async () => {
