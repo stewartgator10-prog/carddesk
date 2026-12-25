@@ -11,7 +11,7 @@ import { sendToSnap, recheckAlerts } from './collection.js';
 import { setBestOffer, revisePrices } from './trading-price.js';
 import { recordPriceChanges } from './seller-adapter.js';
 import { autoCrop, undoEdit, setPhotoOrder, pushPhotosToEbay, photosOutOfDate } from './snap-photos.js';
-import { validateChanges, checkAgainstListings } from '../functions/seller-reprice.js';
+import { validateChanges, checkAgainstListings, retierForUser, withShippingNotes } from '../functions/seller-reprice.js';
 import { promoteListings, unpromoteListings, startSale, endSale, listSales } from './ebay-promotions.js';
 import { findWatched, sendWatcherOffers, promotionResults, ebayPromotionReport } from './ebay-offers.js';
 import { buildPromotion, createPromotion, listPromotions, changePromotion, resolveTarget } from './ebay-discounts.js';
@@ -364,7 +364,7 @@ export async function setListingsBestOffer({ db, userId, getToken, settings, dep
 }
 
 export async function changeListingPrices({ db, userId, getToken, deps = {} }, { changes, user_confirmed, confirm_large_changes = false }) {
-  if (user_confirmed !== true) throw toolError('This changes prices on live eBay listings. Show the user each listing with its old and new price, get a clear yes, then call again with user_confirmed=true.');
+  if (user_confirmed !== true) throw toolError('This changes prices on live eBay listings. Show the user each listing with its old and new price (a price that crosses the shipping cutoff, $20 by default, also moves the listing to the envelope or parcel shipping policy), get a clear yes, then call again with user_confirmed=true.');
   const list = (changes || []).slice(0, 25).map((c) => ({ itemId: String(c.item_id), newPrice: Math.round(Number(c.new_price) * 100) / 100, reason: 'agent' }));
   const problem = validateChanges(list);
   if (problem) throw toolError(problem);
@@ -375,10 +375,15 @@ export async function changeListingPrices({ db, userId, getToken, deps = {} }, {
   if (refused) throw toolError(refused.replace('Send confirmLargeChanges: true if they are intended.', 'If the user confirmed these big changes specifically, call again with confirm_large_changes=true.'));
   const token = await getToken();
   const results = await (deps.revisePrices || revisePrices)(token, list);
+  // A change across the shipping cutoff ($20) moves the listing to the envelope or parcel policy.
+  const shipping = await retierForUser(db, userId, token, list, results, { call: deps.tradingCall });
   await recordPriceChanges({ connected: true, admin: db, userId }, results, list).catch(() => {});
+  const noted = withShippingNotes(results, shipping);
   return {
     changed: results.filter((r) => r.ok).length,
-    results: results.map((r) => ({ item_id: r.itemId, ok: r.ok, price: r.price, error: r.error || null, notes: r.warnings?.length ? r.warnings : undefined })),
+    results: noted.map((r) => ({ item_id: r.itemId, ok: r.ok, price: r.price, error: r.error || null, notes: r.warnings?.length ? r.warnings : undefined })),
+    shipping_moved: shipping.moved?.length ? shipping.moved.map((m) => ({ item_id: m.item_id, ok: m.ok, from: m.from.name, to: m.now?.name || m.to.name, error: m.error })) : undefined,
+    shipping_error: shipping.error,
     note: 'If eBay refused a price because of Best Offer, set_best_offer with enabled=false (after the user\'s yes) and try again.',
   };
 }

@@ -11,6 +11,7 @@
 import { getSellerContext, recordPriceChanges } from '../lib/seller-adapter.js';
 import { revisePrices, setBestOffer } from '../lib/trading-price.js';
 import { requireFeature, requireCards } from '../lib/billing.js';
+import { retierAfterPriceChange, retierNotes } from '../lib/ship-tier.js';
 
 const MAX_CHANGES = 200;
 export const LARGE_CHANGE = 0.5;
@@ -79,12 +80,27 @@ export default async (req) => {
     if (refused) return json({ error: refused }, 400);
 
     const results = await revisePrices(ctx.token, changes);
+    // Shipping first: it reads the synced (old) price when a change doesn't carry oldPrice.
+    const shipping = await retierForUser(ctx.admin, ctx.userId, ctx.token, changes, results);
     await recordPriceChanges(ctx, results, changes).catch(err => console.error('price log failed', err));
-    return json({ demo: false, results });
+    return json({ demo: false, results: withShippingNotes(results, shipping), shipping });
   } catch (err) {
     return json({ error: 'Reprice failed', detail: err.message }, 500);
   }
 };
+
+// A cut below the shipping cutoff ($20) moves the listing to the envelope policy, a raise above it to
+// parcel (netlify/lib/ship-tier.js). Changes 'oldPrice' come from the synced listing when not sent.
+export async function retierForUser(db, userId, token, changes, results, deps = {}) {
+  const { data: s } = await db.from('settings').select('data').eq('user_id', userId).maybeSingle();
+  const { data: acct } = await db.from('ebay_accounts').select('listing_templates').eq('user_id', userId).maybeSingle();
+  return retierAfterPriceChange({ db, userId, token, changes, results, settings: s?.data || {}, templates: acct?.listing_templates || null, ...(deps.call ? { call: deps.call } : {}) });
+}
+
+export function withShippingNotes(results, shipping) {
+  const notes = retierNotes(shipping);
+  return results.map(r => (notes.has(String(r.itemId)) ? { ...r, warnings: [...(r.warnings || []), notes.get(String(r.itemId))] } : r));
+}
 
 // POST { action: 'best_offer', itemId, enabled } turns Best Offer on (auto-accept at 90% of the price
 // and up, auto-decline below, or the seller's own %) or off for one of the seller's live Buy It Now listings.
