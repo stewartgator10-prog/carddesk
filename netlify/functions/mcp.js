@@ -167,7 +167,7 @@ export function buildServer(ctx) {
 
   server.registerTool('change_listing_prices', {
     title: 'Change prices on live eBay listings',
-    description: 'Changes LIVE eBay prices (0.99 to 100000 USD). Before calling: show the user each listing with its old and new price and get an explicit yes; then pass user_confirmed=true. A change of 50% or more is refused unless the user confirmed those specifically (confirm_large_changes=true). If eBay refuses a price because of Best Offer, turn Best Offer off first (set_best_offer). At most 25 per call.',
+    description: 'Changes LIVE eBay prices (0.99 to 100000 USD). Before calling: show the user each listing with its old and new price and get an explicit yes; then pass user_confirmed=true. A change of 50% or more is refused unless the user confirmed those specifically (confirm_large_changes=true). If eBay refuses a price because of Best Offer, turn Best Offer off first (set_best_offer). A price that crosses the shipping cutoff ($20 by default) also moves the listing to the seller\'s envelope (under) or parcel (at or over) shipping policy, read back from eBay; shipping_moved says what changed. At most 25 per call.',
     inputSchema: {
       changes: z.array(z.object({ item_id: z.string(), new_price: z.number() })).min(1).max(25),
       user_confirmed: z.boolean().describe('true only after the user explicitly approved these prices'),

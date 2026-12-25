@@ -158,7 +158,8 @@ export default function RepricerTab({ comps, inventory, settings, onGoToComps, o
       const failed = res.results.length - okIds.size;
       const offerFixes = res.results.filter(r => r.ok && r.warnings?.some(w => /Best Offer/.test(w))).length;
       alertOnce(`${res.demo ? 'Demo: ' : ''}${okIds.size} price${okIds.size === 1 ? '' : 's'} updated${failed ? `, ${failed} failed (drafts kept)` : ''}.`
-        + (offerFixes ? ` ${offerFixes} listing${offerFixes === 1 ? '' : 's'} also had Best Offer auto-decline/accept lowered by the same %.` : ''));
+        + (offerFixes ? ` ${offerFixes} listing${offerFixes === 1 ? '' : 's'} also had Best Offer auto-decline/accept lowered by the same %.` : '')
+        + shippingMessage(res.shipping));
       setReview(null);
       setSelected(new Set());
     } catch (err) {
@@ -498,4 +499,13 @@ function HistoryPanel({ history, onClear }) {
       )}
     </section>
   );
+}
+
+// Prices that crossed the shipping cutoff move the listing to the envelope or parcel policy (server side).
+function shippingMessage(shipping) {
+  const moved = (shipping?.moved || []).filter(m => m.ok).length;
+  const stuck = (shipping?.moved || []).filter(m => !m.ok).length + (shipping?.skipped || []).length;
+  return (moved ? ` Shipping moved to the right envelope or parcel policy on ${moved} listing${moved === 1 ? '' : 's'}.` : '')
+    + (stuck ? ` ${stuck} listing${stuck === 1 ? '' : 's'} crossed the shipping cutoff but kept their shipping: check them on eBay.` : '')
+    + (shipping?.error ? ` ${shipping.error}` : '');
 }
